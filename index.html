@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>awu AI demo · GitHub Pages + Cloudflare Worker</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#272b36; --txt:#e8eaef; --dim:#8b93a7; --acc:#6366f1; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:15px/1.65 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }
+  .wrap { max-width:820px; margin:0 auto; padding:24px 16px 80px; }
+  h1 { font-size:19px; margin:0 0 4px; }
+  .sub { color:var(--dim); font-size:12.5px; margin-bottom:18px; }
+  .tabs { display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap; }
+  .tab { padding:7px 14px; border-radius:999px; background:var(--card); border:1px solid var(--line); color:var(--dim); cursor:pointer; font-size:13px; }
+  .tab.on { background:var(--acc); border-color:var(--acc); color:#fff; }
+  .panel { display:none; }
+  .panel.on { display:block; }
+  #log { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; min-height:260px; max-height:58vh; overflow:auto; }
+  .msg { margin:0 0 14px; white-space:pre-wrap; word-break:break-word; }
+  .msg.user { color:#fff; background:#252a37; border-radius:12px; padding:10px 13px; }
+  .msg.ai { border-left:2px solid var(--acc); padding-left:12px; }
+  .msg.err { color:#ff7a7a; font-size:13px; }
+  .row { display:flex; gap:8px; margin-top:12px; }
+  textarea { flex:1; resize:none; min-height:52px; max-height:140px; padding:12px 14px; border-radius:12px;
+    border:1px solid var(--line); background:var(--card); color:var(--txt); font:inherit; outline:none; }
+  textarea:focus { border-color:var(--acc); }
+  button.go { padding:0 22px; border-radius:12px; border:0; background:var(--acc); color:#fff; font-size:14px; font-weight:700; cursor:pointer; }
+  button.go:disabled { opacity:.5; cursor:not-allowed; }
+  .modes { display:flex; gap:6px; margin-top:10px; flex-wrap:wrap; }
+  .modes button { font-size:12px; padding:5px 11px; border-radius:999px; background:var(--card);
+    border:1px solid var(--line); color:var(--dim); cursor:pointer; }
+  .modes button.on { border-color:var(--acc); color:var(--acc); }
+  #imgOut { margin-top:14px; }
+  #imgOut img { width:100%; border-radius:14px; border:1px solid var(--line); }
+  code { background:#232838; padding:1px 6px; border-radius:5px; font-size:12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>awu AI · 自建接入 demo</h1>
+  <div class="sub">前端 GitHub Pages（本文档）· 后端 Cloudflare Worker（<code>API_BASE</code>）</div>
+
+  <div class="tabs">
+    <div class="tab on" data-p="chat">对话 / 无审查</div>
+    <div class="tab" data-p="image">图片生成</div>
+  </div>
+
+  <!-- 对话 -->
+  <div class="panel on" id="p-chat">
+    <div id="log"></div>
+    <div class="modes">
+      <button data-route="chat" class="on">OVO（pollinations · 直连）</button>
+      <button data-route="agnes">啊呜（agnes · 走 Worker）</button>
+      <button data-route="notrack">无审查（notrack · 走 Worker）</button>
+    </div>
+    <div class="modes" id="personas" style="display:none">
+      <button data-persona="concise">简短</button>
+      <button data-persona="detailed" class="on">详细</button>
+      <button data-persona="creative">创意</button>
+    </div>
+    <div class="row">
+      <textarea id="input" placeholder="说点什么…（Enter 发送 / Shift+Enter 换行）"></textarea>
+      <button class="go" id="send">发送</button>
+    </div>
+  </div>
+
+  <!-- 图片 -->
+  <div class="panel" id="p-image">
+    <div class="row">
+      <textarea id="imgPrompt" placeholder="中文描述，例如：一只戴耳机的柴犬，赛博朋克"></textarea>
+      <button class="go" id="gen">生成</button>
+    </div>
+    <p class="sub" style="margin:10px 0 0">直连 pollinations（每个访客吃自己 IP 的 1 张 / 45 秒）；勾 Worker 会走边缘缓存。</p>
+    <div id="imgOut"></div>
+  </div>
+</div>
+
+<script>
+/* ============ 配置：把这里换成你的 Worker 地址 ============ */
+const API_BASE = 'https://awu-api.3552453862.workers.dev';
+/* 不走 Worker 时可留空，图片会直连 pollinations */
+const USE_WORKER_IMAGE = false;
+
+const $ = s => document.querySelector(s);
+const log = $('#log');
+
+/* 访客身份：本地持久化，无审查 AI 的历史按它归属 */
+function visitorId() {
+  let v = localStorage.getItem('awu_uid');
+  if (!v) { v = crypto.randomUUID(); localStorage.setItem('awu_uid', v); }
+  return v;
+}
+function chatId() {
+  let v = localStorage.getItem('awu_chat');
+  if (!v) { v = ''; }
+  return v;
+}
+function setChatId(v) { if (v) localStorage.setItem('awu_chat', v); }
+
+function addMsg(role, text = '') {
+  const el = document.createElement('div');
+  el.className = 'msg ' + role;
+  el.textContent = text;
+  log.appendChild(el);
+  log.scrollTop = log.scrollHeight;
+  return el;
+}
+function addErr(t) { addMsg('err', '⚠ ' + t); }
+
+let route = 'chat', persona = 'detailed', busy = false;
+
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
+  document.querySelectorAll('.panel').forEach(p => p.classList.toggle('on', p.id === 'p-' + t.dataset.p));
+});
+
+document.querySelectorAll('[data-route]').forEach(b => b.onclick = () => {
+  document.querySelectorAll('[data-route]').forEach(x => x.classList.toggle('on', x === b));
+  route = b.dataset.route;
+  $('#personas').style.display = route === 'notrack' ? 'flex' : 'none';
+});
+document.querySelectorAll('[data-persona]').forEach(b => b.onclick = () => {
+  document.querySelectorAll('[data-persona]').forEach(x => x.classList.toggle('on', x === b));
+  persona = b.dataset.persona;
+});
+
+/* ============ ① OVO：直连 pollinations（CORS 全开，最省事） ============ */
+async function askOvo(text, el) {
+  const r = await fetch('https://text.pollinations.ai/openai', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'openai',
+      messages: [
+        { role: 'system', content: '你是我的网站助手，回答简洁准确。' },
+        { role: 'user', content: text }
+      ],
+      stream: true, temperature: 0.85, max_tokens: 800,
+      seed: Math.floor(Math.random() * 2147483647)
+    })
+  });
+  if (r.status === 402) {
+    const wait = +r.headers.get('Retry-After') || 45;
+    throw new Error('免费池限速（1 条/45 秒/IP），' + wait + ' 秒后再试');
+  }
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = '', full = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const parts = buf.split('\n\n'); buf = parts.pop();
+    for (const part of parts) {
+      const line = part.split('\n').find(l => l.startsWith('data:'));
+      if (!line) continue;
+      const data = line.slice(5).trim();
+      if (!data || data === '[DONE]') continue;
+      try {
+        const c = JSON.parse(data).choices?.[0]?.delta?.content;
+        if (c) { full += c; el.textContent = full; log.scrollTop = log.scrollHeight; }
+      } catch (_) {}
+    }
+  }
+}
+
+/* ============ ② 啊呜：走 Worker（key 在服务端） ============ */
+async function askAgnes(text, el) {
+  const r = await fetch(API_BASE + '/api/agnes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [
+        { role: 'system', content: '你是我的网站助手。' },
+        { role: 'user', content: text }
+      ],
+      model: 'agnes-2.5-flash', stream: true, max_tokens: 1024
+    })
+  });
+  if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0, 120));
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = '', full = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const lines = buf.split('\n'); buf = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (!data || data === '[DONE]') continue;
+      try {
+        const c = JSON.parse(data).choices?.[0]?.delta?.content;
+        if (c) { full += c; el.textContent = full; log.scrollTop = log.scrollHeight; }
+      } catch (_) {}
+    }
+  }
+}
+
+/* ============ ③ 无审查：走 Worker，uid 用 header 传 ============ */
+async function askNotrack(text, el) {
+  const r = await fetch(API_BASE + '/api/notrack', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Awu-Uid': visitorId() },
+    body: JSON.stringify({ user_input: text, persona, model: 'C', chat_id: chatId() })
+  });
+  const nu = r.headers.get('X-Awu-Uid');
+  if (nu) localStorage.setItem('awu_uid', nu);
+  if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0, 120));
+
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = '', full = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const lines = buf.split('\n'); buf = lines.pop();
+    for (const line of lines) {
+      const l = line.trim();
+      if (!l.startsWith('data:')) continue;
+      let d; try { d = JSON.parse(l.slice(5).trim()); } catch (_) { continue; }
+      if (d.type === 'chat_meta' && d.chat_id) setChatId(d.chat_id);
+      else if (d.type === 'delta' && d.chunk) {
+        full += d.chunk; el.textContent = full; log.scrollTop = log.scrollHeight;
+      } else if (d.type === 'message' && d.content) {
+        full = d.content; el.textContent = full;
+      } else if (d.type === 'error') {
+        addErr(d.code === 'ratelimit' ? '上游限速，歇几秒再来' : (d.content || '出错'));
+      }
+    }
+  }
+}
+
+/* ============ 发送 ============ */
+async function send() {
+  if (busy) return;
+  const input = $('#input');
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+  addMsg('user', text);
+  const el = addMsg('ai', '…');
+  busy = true; $('#send').disabled = true;
+  try {
+    if (route === 'chat') await askOvo(text, el);
+    else if (route === 'agnes') await askAgnes(text, el);
+    else await askNotrack(text, el);
+    if (!el.textContent || el.textContent === '…') el.textContent = '（空回复）';
+  } catch (e) {
+    el.remove();
+    addErr(e.message || String(e));
+  } finally {
+    busy = false; $('#send').disabled = false;
+  }
+}
+$('#send').onclick = send;
+$('#input').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+});
+
+/* ============ 图片 ============ */
+$('#gen').onclick = async () => {
+  const prompt = $('#imgPrompt').value.trim();
+  if (!prompt) return;
+  const out = $('#imgOut');
+  out.innerHTML = '<p class="sub">翻译 + 出图中…</p>';
+  try {
+    let en = prompt;
+    try {
+      const t = await fetch('https://api.mymemory.translated.net/get?q=' +
+        encodeURIComponent(prompt) + '&langpair=zh|en').then(r => r.json());
+      en = t?.responseData?.translatedText || prompt;
+    } catch (_) {}
+
+    const seed = Date.now() % 2147483647;
+    const src = USE_WORKER_IMAGE
+      ? `${API_BASE}/api/image?q=${encodeURIComponent(en)}&w=768&h=768&seed=${seed}`
+      : `https://image.pollinations.ai/prompt/${encodeURIComponent(en)}?width=768&height=768&seed=${seed}`;
+
+    const r = await fetch(src);
+    if (r.status === 402) {
+      let info = {};
+      try { info = await r.json(); } catch (_) {}
+      throw new Error('免费档 1 张/45 秒/IP，等 ' + (info.retry_after || r.headers.get('Retry-After') || 45) + ' 秒再来');
+    }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const url = URL.createObjectURL(await r.blob());
+    out.innerHTML = '';
+    const img = new Image();
+    img.src = url;
+    img.alt = prompt;
+    out.appendChild(img);
+  } catch (e) {
+    out.innerHTML = '';
+    addErr(e.message || String(e));
+  }
+};
+</script>
+</body>
+</html>
