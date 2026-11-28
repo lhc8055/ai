@@ -21,6 +21,68 @@ const AGNES_KEYS = [
   "sk-JtiXCl6EW3HKdxJ7DNij5aR6RNohWWsSpxvpYZFFz5mCN3uj",
 ];
 
+const DAILY_LIMIT = Number(Deno.env.get("DAILY_LIMIT") || "200");
+const SB_URL = Deno.env.get("SUPABASE_URL") || "";
+const SB_SRK = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+
+/** 记一次调用并返回今日已用次数；失败不阻塞主流程 */
+async function bumpQuota(uid: string): Promise<number | null> {
+  if (!uid || !SB_URL || !SB_SRK) return null;
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/rpc/awu_bump`, {
+      method: "POST",
+      headers: {
+        apikey: SB_SRK,
+        Authorization: `Bearer ${SB_SRK}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ p_uid: uid, p_limit: DAILY_LIMIT }),
+    });
+    if (!r.ok) return null;
+    return Number(await r.json());
+  } catch {
+    return null;
+  }
+}
+
+/** 只查询，不计数 */
+async function peekQuota(uid: string): Promise<number | null> {
+  if (!uid || !SB_URL || !SB_SRK) return null;
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/rpc/awu_peek`, {
+      method: "POST",
+      headers: {
+        apikey: SB_SRK,
+        Authorization: `Bearer ${SB_SRK}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ p_uid: uid }),
+    });
+    if (!r.ok) return null;
+    return Number(await r.json());
+  } catch {
+    return null;
+  }
+}
+
+/** 统一的配额检查：超了直接 429，返回 null 表示放行 */
+async function quotaGate(req: Request, uidRaw: string): Promise<Response | null> {
+  const uid = UUID_RE.test(uidRaw) ? uidRaw : "";
+  if (!uid) return null;                       // 没身份就不限额（前端 SDK 都带）
+  const used = await bumpQuota(uid);
+  if (used === null) return null;              // 数据库不可用时不拦人
+  if (used > DAILY_LIMIT) {
+    return new Response(JSON.stringify({
+      error: "daily_quota", limit: DAILY_LIMIT, used,
+      message: `今日额度已用完（${DAILY_LIMIT} 次/天），明天再来`,
+    }), {
+      status: 429,
+      headers: { "Content-Type": "application/json; charset=utf-8", ...cors(req) },
+    });
+  }
+  return null;
+}
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function cors(req: Request, extra: Record<string, string> = {}) {
@@ -59,12 +121,15 @@ Deno.serve(async (req: Request) => {
     if (path === "/" || path === "") {
       return j(req, 200, {
         ok: true, service: "awu-api (supabase edge)",
-        routes: ["POST /chat", "GET /image?q=&w=&h=&seed=", "POST /agnes", "POST /notrack"],
+        routes: ["POST /chat", "GET /image?q=&w=&h=&seed=", "POST /agnes", "POST /notrack", "GET /usage?uid="],
+        daily_limit: DAILY_LIMIT,
       });
     }
 
     if (path === "/chat" && req.method === "POST") {
       const p = await readJson(req);
+      const gate = await quotaGate(req, String(req.headers.get("X-Awu-Uid") || p.uid || ""));
+      if (gate) return gate;
       if (!Array.isArray(p.messages)) return j(req, 400, { error: "messages[] required" });
       const up = await fetch(UP.text, {
         method: "POST",
@@ -121,6 +186,8 @@ Deno.serve(async (req: Request) => {
     // ---------- ④ 啊呜 ----------
     if (path === "/agnes" && req.method === "POST") {
       const p = await readJson(req);
+      const gate = await quotaGate(req, String(req.headers.get("X-Awu-Uid") || p.uid || ""));
+      if (gate) return gate;
       if (!Array.isArray(p.messages)) return j(req, 400, { error: "messages[] required" });
       const start = Math.floor(Math.random() * AGNES_KEYS.length);
       let lastDetail = "";
@@ -158,6 +225,8 @@ Deno.serve(async (req: Request) => {
       if (!text) return j(req, 400, { error: "user_input required" });
       let uid = String(req.headers.get("X-Awu-Uid") || p.uid || "").trim();
       if (!UUID_RE.test(uid)) uid = "";
+      const gate = await quotaGate(req, uid);
+      if (gate) return gate;
 
       const up = await fetch(UP.notrack, {
         method: "POST",
@@ -194,6 +263,13 @@ Deno.serve(async (req: Request) => {
           ...cors(req, nu ? { "X-Awu-Uid": nu } : {}),
         },
       });
+    }
+
+    if (path === "/usage") {
+      const uid = String(url.searchParams.get("uid") || "").trim();
+      if (!UUID_RE.test(uid)) return j(req, 400, { error: "uid required" });
+      const used = await peekQuota(uid);
+      return j(req, 200, { uid, used, limit: DAILY_LIMIT, remaining: Math.max(0, DAILY_LIMIT - (used ?? 0)) });
     }
 
     return j(req, 404, { error: "not found", path });
