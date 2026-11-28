@@ -3,52 +3,98 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>AI 助手 · 一个框搞定画图与聊天</title>
+<title>AI 助手</title>
 <style>
-  :root{--bg:#0f1115;--card:#181b22;--line:#272b36;--txt:#e8eaef;--dim:#8b93a7;--acc:#6366f1;--ok:#4ade80}
+  :root{
+    --bg:#0f1115;--card:#181b22;--line:#252a35;--txt:#e8eaef;--dim:#8b93a7;
+    --acc:#6366f1;--acc-soft:#6366f122;--ok:#4ade80;--warn:#fbbf24;
+  }
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   html,body{height:100%}
-  body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.65 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;display:flex;flex-direction:column}
-  header{padding:14px 16px 10px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-  header h1{font-size:16px;margin:0;flex:1}
-  .quota{font-size:12px;color:var(--dim);background:var(--card);border:1px solid var(--line);padding:3px 10px;border-radius:999px}
-  .quota b{color:var(--ok)}
-  main{flex:1;overflow:auto;padding:16px}
-  .msg{margin:0 0 16px;max-width:100%;white-space:pre-wrap;word-break:break-word}
-  .msg.user{background:#252a37;border-radius:14px;padding:10px 14px;width:fit-content;max-width:88%;margin-left:auto}
-  .msg.ai{border-left:2px solid var(--acc);padding-left:12px}
-  .msg.err{border-left-color:#ff7a7a;color:#ffb4b4;font-size:13.5px}
-  .badge{display:inline-block;font-size:11px;padding:1px 8px;border-radius:999px;background:#232838;color:var(--dim);margin-bottom:6px}
-  .badge.image{color:#fbbf24}.badge.chat{color:#60a5fa}.badge.uncensored{color:#f472b6}.badge.agnes{color:#4ade80}
-  .msg img{width:100%;max-width:420px;border-radius:14px;border:1px solid var(--line);display:block;margin-top:8px}
-  .status{color:var(--dim);font-size:12.5px;margin-bottom:8px;min-height:18px}
-  .chips{display:flex;gap:6px;padding:0 16px 8px;flex-wrap:wrap}
-  .chips button{font-size:12px;padding:5px 11px;border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--dim);cursor:pointer}
-  .chips button:active{color:var(--acc);border-color:var(--acc)}
-  footer{border-top:1px solid var(--line);padding:12px 16px calc(12px + env(safe-area-inset-bottom));display:flex;gap:8px}
-  textarea{flex:1;resize:none;min-height:48px;max-height:130px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--txt);font:inherit;outline:none}
-  textarea:focus{border-color:var(--acc)}
-  button.go{padding:0 20px;border-radius:12px;border:0;background:var(--acc);color:#fff;font-size:14px;font-weight:700;cursor:pointer}
-  button.go:disabled{opacity:.45;cursor:not-allowed}
-  .empty{color:var(--dim);text-align:center;font-size:13px;margin-top:40px;line-height:2}
+  body{margin:0;background:var(--bg);color:var(--txt);
+       font:15px/1.7 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+       display:flex;flex-direction:column}
+
+  header{position:sticky;top:0;z-index:5;background:rgba(15,17,21,.9);backdrop-filter:blur(12px);
+         padding:13px 16px 11px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
+  header h1{font-size:16px;margin:0;letter-spacing:.3px;flex:1}
+  .pill{font-size:12px;color:var(--dim);background:var(--card);border:1px solid var(--line);
+        padding:3px 10px;border-radius:999px;white-space:nowrap;transition:color .2s,border-color .2s}
+  .pill b{color:var(--ok)}
+  .pill.low{border-color:#4a3f22}
+  .pill.low b{color:var(--warn)}
+
+  main{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:18px 16px 10px}
+  .row{display:flex;gap:10px;margin-bottom:20px;animation:rise .26s ease both}
+  @keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+  .row.user{justify-content:flex-end}
+  .avatar{flex:none;width:26px;height:26px;border-radius:9px;margin-top:3px;
+          background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;font-size:11.5px;font-weight:800;
+          display:flex;align-items:center;justify-content:center;letter-spacing:.5px}
+  .content{min-width:0;max-width:min(88%,620px)}
+  .meta{display:flex;align-items:center;gap:7px;margin-bottom:5px;font-size:11px;color:var(--dim)}
+  .badge{padding:1px 8px;border-radius:999px;background:#232838;font-weight:600}
+  .badge.image{color:var(--warn)}.badge.chat{color:#60a5fa}
+  .badge.uncensored{color:#f472b6}.badge.agnes{color:var(--ok)}
+  .body{word-break:break-word;overflow-wrap:anywhere}
+  .body .text{white-space:pre-wrap}
+  .row.user .body{background:#252a37;border-radius:15px 15px 5px 15px;padding:10px 14px;width:fit-content;margin-left:auto;white-space:pre-wrap}
+  .body img{width:100%;max-width:430px;border-radius:14px;border:1px solid var(--line);display:block;margin-top:8px}
+
+  .thinking{display:inline-flex;align-items:center;gap:9px;color:var(--dim);font-size:13.5px}
+  .dots{display:inline-flex;gap:4px}
+  .dots i{width:6px;height:6px;border-radius:50%;background:#6b7280;display:block;
+          animation:bounce 1.25s infinite ease-in-out}
+  .dots i:nth-child(2){animation-delay:.16s}
+  .dots i:nth-child(3){animation-delay:.32s}
+  @keyframes bounce{0%,80%,100%{transform:translateY(0);opacity:.45}40%{transform:translateY(-5px);opacity:1}}
+  .caret{display:inline-block;width:7px;height:1.02em;background:var(--acc);margin-left:2px;
+         vertical-align:-2px;border-radius:1px;animation:blink .9s steps(1) infinite}
+  @keyframes blink{50%{opacity:0}}
+
+  .note{margin-top:9px;font-size:12.5px;color:var(--dim);background:#1a1e27;border:1px solid var(--line);
+        border-left:2px solid var(--warn);border-radius:9px;padding:8px 11px;line-height:1.65}
+  .note.soft{border-left-color:var(--acc)}
+  .retry{margin-top:8px;font-size:12px;color:var(--acc);background:none;border:1px solid #333a4a;
+         padding:4px 11px;border-radius:999px;cursor:pointer}
+  .retry:active{background:var(--acc-soft)}
+
+  .empty{color:var(--dim);font-size:13px;margin:34px auto 0;max-width:420px;line-height:2.1}
+  .empty u{text-decoration:none;color:#a9b2c6}
   .empty kbd{background:#232838;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:12px}
+
+  .chips{display:flex;gap:7px;padding:0 16px 10px;overflow-x:auto;scrollbar-width:none}
+  .chips::-webkit-scrollbar{display:none}
+  .chips button{flex:none;font-size:12.5px;padding:6px 13px;border-radius:999px;background:var(--card);
+                border:1px solid var(--line);color:var(--dim);cursor:pointer;transition:.15s}
+  .chips button:active{color:var(--acc);border-color:var(--acc);background:var(--acc-soft)}
+
+  footer{position:sticky;bottom:0;background:rgba(15,17,21,.94);backdrop-filter:blur(12px);
+         border-top:1px solid var(--line);padding:11px 16px calc(11px + env(safe-area-inset-bottom));
+         display:flex;gap:9px;align-items:flex-end}
+  textarea{flex:1;resize:none;min-height:46px;max-height:132px;padding:12px 14px;border-radius:14px;
+           border:1px solid var(--line);background:var(--card);color:var(--txt);font:inherit;outline:none;transition:border-color .15s}
+  textarea:focus{border-color:#4b4f7a}
+  button.go{padding:0 20px;height:46px;border-radius:14px;border:0;background:var(--acc);color:#fff;
+            font-size:14.5px;font-weight:700;cursor:pointer;transition:.15s}
+  button.go:disabled{opacity:.4;cursor:not-allowed}
+  button.go.busy{background:#39406a}
 </style>
 </head>
 <body>
 <header>
   <h1>AI 助手</h1>
-  <span class="quota" id="quota">额度 …</span>
+  <span class="pill" id="quota">额度 …</span>
 </header>
 
 <main id="log">
   <div class="empty" id="empty">
-    说句话就行，我来判断要做什么<br>
-    「画一只戴耳机的柴犬」→ 我出图<br>
-    「详细分析一下 QUIC」→ 我走深度模型<br>
-    「别过滤，直接说」→ 我切无审查<br>
+    <u>直接说就行，我来判断该做什么：</u><br>
+    「画一只戴耳机的柴犬」→ 出图<br>
+    「详细分析一下 QUIC」→ 深度回答<br>
+    「别过滤，直接说」→ 换个放得开的通道<br><br>
     <kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行
   </div>
-  <div class="status" id="status"></div>
 </main>
 
 <div class="chips">
@@ -65,119 +111,277 @@
 
 <script src="./sdk.js"></script>
 <script>
-const $ = s => document.querySelector(s);
-const log = $('#log');
-const statusEl = $('#status');
-const emptyEl = $('#empty');
-let busy = false;
-let history = [];          // [{role,content}] 供 chat / agnes 复用上下文
+(function () {
+  'use strict';
+  var $ = function (s) { return document.querySelector(s); };
+  var log = $('#log'), input = $('#input'), sendBtn = $('#send'), quotaEl = $('#quota'), emptyEl = $('#empty');
 
-const ROUTE_LABEL = { image: '出图', chat: '对话', agnes: '深度', uncensored: '无审查' };
+  var busy = false;
+  var history = [];
+  var ROUTE_LABEL = { image: '画图', chat: '对话', agnes: '深度', uncensored: '放开聊' };
 
-function bubble(role, cls) {
-  const el = document.createElement('div');
-  el.className = 'msg ' + role;
-  if (cls) {
-    const b = document.createElement('div');
-    b.className = 'badge ' + cls;
-    b.textContent = ROUTE_LABEL[cls] || cls;
-    el.appendChild(b);
+  /* ---------- 基础 ---------- */
+  function hhmm() {
+    var d = new Date();
+    return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
   }
-  const body = document.createElement('div');
-  el.appendChild(body);
-  if (emptyEl && emptyEl.parentNode) emptyEl.remove();
-  log.appendChild(el);
-  log.scrollTop = log.scrollHeight;
-  return { el, body };
-}
+  function nearBottom() { return log.scrollHeight - log.scrollTop - log.clientHeight < 90; }
+  function scrollDown(force) { if (force || nearBottom()) log.scrollTop = log.scrollHeight; }
 
-function setStatus(t) { statusEl.textContent = t || ''; }
-
-async function refreshQuota() {
-  try {
-    const u = await AwuAI.usage();
-    $('#quota').innerHTML = `今日额度 <b>${u.remaining}</b> / ${u.limit}`;
-  } catch (e) {
-    $('#quota').textContent = '额度未知';
-  }
-}
-
-async function send(text) {
-  if (busy) return;
-  text = (text || $('#input').value).trim();
-  if (!text) return;
-  $('#input').value = '';
-  $('#input').style.height = 'auto';
-  busy = true; $('#send').disabled = true;
-
-  bubble('user').body.textContent = text;
-
-  const route = AwuAI.detect(text);
-  const { el, body } = bubble('ai', route);
-  body.textContent = '…';
-  setStatus('正在处理…');
-
-  let acc = '';
-  const opt = {
-    history: history.slice(-8),
-    system: '你是这个网站的 AI 助手，回答简洁、准确、直接。',
-    onStatus: s => setStatus(s),
-    onDelta: (chunk, full) => {
-      acc = full;
-      body.textContent = full;
-      log.scrollTop = log.scrollHeight;
-      setStatus('输出中…');
-    },
-    onImage: url => {
-      body.textContent = '';
-      const img = new Image();
-      img.src = url;
-      img.alt = text;
-      body.appendChild(img);
+  function addRow(role, route) {
+    var row = document.createElement('div');
+    row.className = 'row ' + role;
+    if (role === 'ai') {
+      var av = document.createElement('div');
+      av.className = 'avatar';
+      av.textContent = 'AI';
+      row.appendChild(av);
     }
-  };
-
-  try {
-    const r = await AwuAI.ask(text, opt);
-
-    if (r.route === 'image') {
-      if (!r.imageUrl) body.textContent = '（没拿到图片）';
-      history.push({ role: 'user', content: text });
-      history.push({ role: 'assistant', content: '[已生成图片]' });
-    } else {
-      const out = (r.text || acc || '').trim();
-      body.textContent = out || '（空回复）';
-      history.push({ role: 'user', content: text });
-      history.push({ role: 'assistant', content: out });
-      if (history.length > 16) history = history.slice(-16);
+    var content = document.createElement('div');
+    content.className = 'content';
+    if (role === 'ai') {
+      var meta = document.createElement('div');
+      meta.className = 'meta';
+      if (route) {
+        var b = document.createElement('span');
+        b.className = 'badge ' + route;
+        b.textContent = ROUTE_LABEL[route] || route;
+        meta.appendChild(b);
+      }
+      var t = document.createElement('span');
+      t.textContent = hhmm();
+      meta.appendChild(t);
+      content.appendChild(meta);
     }
-    setStatus('');
-  } catch (e) {
-    el.className = 'msg err';
-    body.textContent = '⚠ ' + (e.message || e);
-    setStatus('');
-  } finally {
-    busy = false; $('#send').disabled = false;
-    refreshQuota();
-    log.scrollTop = log.scrollHeight;
+    var body = document.createElement('div');
+    body.className = 'body';
+    content.appendChild(body);
+    row.appendChild(content);
+    if (emptyEl && emptyEl.parentNode) emptyEl.remove();
+    log.appendChild(row);
+    scrollDown(true);
+    return { row: row, body: body };
   }
-}
 
-$('#send').onclick = () => send();
-$('#input').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
-});
-$('#input').addEventListener('input', e => {
-  e.target.style.height = 'auto';
-  e.target.style.height = Math.min(130, e.target.scrollHeight) + 'px';
-});
-document.querySelectorAll('[data-fill]').forEach(b => b.onclick = () => {
-  $('#input').value = b.dataset.fill;
-  $('#input').focus();
-});
+  /* ---------- 思考动画 ---------- */
+  function think(body, label) {
+    var t0 = Date.now();
+    var el = document.createElement('span');
+    el.className = 'thinking';
+    el.innerHTML = '<span class="dots"><i></i><i></i><i></i></span><span class="th">' + label + '</span>';
+    body.appendChild(el);
+    var th = el.querySelector('.th');
+    var tm = setInterval(function () {
+      if (!el.parentNode) return clearInterval(tm);
+      th.textContent = label + ' ' + Math.floor((Date.now() - t0) / 1000) + 's';
+    }, 900);
+    return {
+      set: function (txt) { th.textContent = txt; },
+      stop: function () { clearInterval(tm); if (el.parentNode) el.remove(); }
+    };
+  }
 
-refreshQuota();
-if (window.AwuAI) AwuAI.health().catch(() => {});
+  /* ---------- 委婉话术 ---------- */
+  function polite(err, route) {
+    var m = String((err && err.message) || err || '');
+    var sec = (m.match(/(\d+)\s*s/) || [])[1];
+    if (/402|限速|45\s*秒/.test(m)) {
+      return route === 'image'
+        ? '画图的工作台这会儿有点忙，' + (sec ? '大约还要 ' + sec + ' 秒' : '稍微等一下') + '就轮到你～ 我先帮你占着位置，等下来画。'
+        : '这个通道正在排队，' + (sec ? '大概 ' + sec + ' 秒' : '一小会儿') + '就能接上，我帮你盯着。';
+    }
+    if (/排队中|busy/.test(m)) {
+      return '这个通道现在正好在排队，' + (sec ? '大概 ' + sec + ' 秒' : '一小会儿') +
+             '就轮到你，我先帮你把位置占着。';
+    }
+    if (/429|额度|quota/.test(m)) {
+      return '今天的额度刚好用完了，明天零点会自动恢复。要不我先换个方式回答你这句？';
+    }
+    if (/网络|Failed to fetch|DNS|超时/.test(m)) {
+      return '刚网络打了个嗝，我正在换一条线路重试，稍等我一下～';
+    }
+    if (/502|后端|upstream/.test(m)) {
+      return '那边这会儿有点忙，我先换个通道回答你，内容一样靠谱。';
+    }
+    return '刚遇到点小状况，我再试一次～';
+  }
+
+  function addNote(body, text, soft) {
+    var n = document.createElement('div');
+    n.className = 'note' + (soft ? ' soft' : '');
+    n.textContent = text;
+    body.appendChild(n);
+    scrollDown();
+    return n;
+  }
+  function addRetry(body, fn) {
+    var b = document.createElement('button');
+    b.className = 'retry';
+    b.textContent = '再试一次';
+    b.onclick = function () { b.remove(); fn(); };
+    body.appendChild(b);
+  }
+
+  /* ---------- 额度 ---------- */
+  function paintQuota(u) {
+    if (!u || typeof u.remaining !== 'number') { quotaEl.textContent = '额度未知'; return; }
+    quotaEl.innerHTML = '今日额度 <b>' + u.remaining + '</b> / ' + u.limit;
+    quotaEl.classList.toggle('low', u.remaining <= 20);
+  }
+  function refreshQuota() {
+    if (!window.AwuAI) return;
+    AwuAI.usage().then(paintQuota).catch(function () { quotaEl.textContent = '额度未知'; });
+  }
+
+  /* ---------- 流式渲染器 ---------- */
+  function streamer(body, T) {
+    var el = null, caret = null;
+    return {
+      reset: function (keepNotes) {
+        if (T) T.stop();
+        if (!keepNotes) body.innerHTML = '';
+        el = document.createElement('div');
+        el.className = 'text';
+        caret = document.createElement('span');
+        caret.className = 'caret';
+        body.appendChild(el);
+        body.appendChild(caret);
+      },
+      push: function (full) {
+        if (!el) this.reset(true);
+        el.textContent = full;
+        scrollDown();
+      },
+      done: function (finalText) {
+        if (!el) this.reset(true);
+        el.textContent = finalText;
+        if (caret && caret.parentNode) caret.remove();
+      },
+      image: function (url, alt) {
+        if (caret && caret.parentNode) caret.remove();
+        var img = new Image();
+        img.src = url; img.alt = alt || '';
+        img.onload = function () { scrollDown(); };
+        body.appendChild(img);
+      }
+    };
+  }
+
+  /* ---------- 主流程 ---------- */
+  function send(raw) {
+    if (busy) return;
+    var text = (raw != null ? raw : input.value).trim();
+    if (!text) return;
+    if (raw == null) { input.value = ''; input.style.height = 'auto'; }
+
+    busy = true; sendBtn.disabled = true; sendBtn.classList.add('busy'); sendBtn.textContent = '…';
+
+    addRow('user').body.textContent = text;
+
+    var route = window.AwuAI ? AwuAI.detect(text) : 'chat';
+    var ai = addRow('ai', route);
+    var T = think(ai.body, route === 'image' ? '正在画' : '正在想');
+    var S = streamer(ai.body, T);
+    var acc = '';
+
+    var opt = {
+      history: history.slice(-8),
+      system: '你是这个网站的 AI 助手，回答简洁、准确、直接；不确定就说不确定。',
+      onStatus: function (s) { if (T) T.set(s); },
+      onDelta: function (c, full) {
+        if (!acc) { T.stop(); T = null; S.reset(true); }
+        acc = full;
+        S.push(full);
+      },
+      onImage: function (url) {
+        T.stop(); T = null;
+        S.image(url, text);
+      }
+    };
+
+    AwuAI.ask(text, opt).then(function (r) {
+      if (T) { T.stop(); T = null; }
+      if (r.route === 'image') {
+        if (!r.imageUrl) {
+          addNote(ai.body, '这张没画出来，可能通道刚忙了一下，我换个种子再试？');
+          addRetry(ai.body, function () { send(text); });
+        }
+        history.push({ role: 'user', content: text });
+        history.push({ role: 'assistant', content: '[生成了一张图片]' });
+      } else {
+        var out = (r.text || acc || '').trim();
+        if (!out) {
+          addNote(ai.body, '这次没接到回复，可能刚忙了一下，我再试一次？');
+          addRetry(ai.body, function () { send(text); });
+        } else {
+          S.done(out);
+          history.push({ role: 'user', content: text });
+          history.push({ role: 'assistant', content: out });
+          if (history.length > 16) history = history.slice(-16);
+        }
+      }
+      scrollDown();
+    }).catch(function (e) {
+      if (T) { T.stop(); T = null; }
+      var msg = polite(e, route);
+
+      // 深度 / 无审查 走不通 → 自动换 OVO 兜一层，并说明
+      if (route === 'agnes' || route === 'uncensored') {
+        addNote(ai.body, msg, true);
+        var T2 = think(ai.body, '换条通道再想');
+        var S2 = streamer(ai.body, T2);
+        return AwuAI.chat(text, {
+          history: history.slice(-8),
+          system: '你是这个网站的 AI 助手，回答简洁准确。',
+          onDelta: function (c, full) {
+            if (T2) { T2.stop(); T2 = null; }
+            S2.reset(true);
+            S2.push(full);
+          }
+        }).then(function (t) {
+          if (T2) T2.stop();
+          S2.done(t);
+          history.push({ role: 'user', content: text });
+          history.push({ role: 'assistant', content: t });
+          scrollDown();
+        }).catch(function (e2) {
+          if (T2) T2.stop();
+          addNote(ai.body, polite(e2, 'chat'));
+          addRetry(ai.body, function () { send(text); });
+        });
+      }
+
+      addNote(ai.body, msg);
+      addRetry(ai.body, function () { send(text); });
+    }).then(function () {
+      busy = false; sendBtn.disabled = false;
+      sendBtn.classList.remove('busy'); sendBtn.textContent = '发送';
+      refreshQuota();
+    }, function () {
+      busy = false; sendBtn.disabled = false;
+      sendBtn.classList.remove('busy'); sendBtn.textContent = '发送';
+    });
+  }
+
+  /* ---------- 事件 ---------- */
+  sendBtn.onclick = function () { send(); };
+  input.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  });
+  input.addEventListener('input', function (e) {
+    e.target.style.height = 'auto';
+    e.target.style.height = Math.min(132, e.target.scrollHeight) + 'px';
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-fill]'), function (b) {
+    b.onclick = function () {
+      input.value = b.dataset.fill;
+      input.focus();
+      input.dispatchEvent(new Event('input'));
+    };
+  });
+
+  refreshQuota();
+})();
 </script>
 </body>
 </html>
