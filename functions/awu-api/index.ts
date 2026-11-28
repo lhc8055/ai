@@ -191,6 +191,7 @@ Deno.serve(async (req: Request) => {
       if (!Array.isArray(p.messages)) return j(req, 400, { error: "messages[] required" });
       const start = Math.floor(Math.random() * AGNES_KEYS.length);
       let lastDetail = "";
+      let rateLimited = 0;
       for (let i = 0; i < AGNES_KEYS.length; i++) {
         const idx = (start + i) % AGNES_KEYS.length;
         const up = await fetch(UP.agnes, {
@@ -204,7 +205,11 @@ Deno.serve(async (req: Request) => {
             stream: p.stream !== false,
           }),
         });
-        if ([401, 402, 403, 429].includes(up.status)) { lastDetail = (await up.text()).slice(0, 200); continue; }
+        if ([401, 402, 403, 429].includes(up.status)) {
+          if (up.status === 429) rateLimited++;
+          lastDetail = (await up.text()).slice(0, 200);
+          continue;
+        }
         if (!up.ok) return j(req, up.status, { error: "upstream", detail: (await up.text()).slice(0, 300) });
         return new Response(up.body, {
           status: 200,
@@ -212,6 +217,22 @@ Deno.serve(async (req: Request) => {
             "Content-Type": up.headers.get("content-type") || "text/event-stream",
             "Cache-Control": "no-cache",
             ...cors(req, { "X-Key-Index": String(idx) }),
+          },
+        });
+      }
+      // 全部 key 都是 429（RPM 限流）→ 用 429 + retry_after，前端才能给出"稍等一会"的提示
+      if (rateLimited === AGNES_KEYS.length) {
+        return new Response(JSON.stringify({
+          error: "busy",
+          retry_after: 60,
+          message: "这个通道正在排队，稍等一下就能接上",
+          detail: lastDetail,
+        }), {
+          status: 429,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Retry-After": "60",
+            ...cors(req),
           },
         });
       }
