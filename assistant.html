@@ -4,6 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>AI 助手</title>
+<link rel="preconnect" href="https://text.pollinations.ai" crossorigin>
+<link rel="preconnect" href="https://image.pollinations.ai">
+<link rel="preconnect" href="https://jsrxbpysgaywdhnntqnl.supabase.co" crossorigin>
+<link rel="dns-prefetch" href="https://api.mymemory.translated.net">
 <style>
   :root{
     --bg:#0f1115;--card:#181b22;--line:#252a35;--txt:#e8eaef;--dim:#8b93a7;
@@ -192,7 +196,7 @@
     }
     if (/排队中|busy/.test(m)) {
       return '这个通道现在正好在排队，' + (sec ? '大概 ' + sec + ' 秒' : '一小会儿') +
-             '就轮到你，我先帮你把位置占着。';
+             '就轮到你啦。你要是不着急，稍后再来也行，我先帮你把位置占着。';
     }
     if (/429|额度|quota/.test(m)) {
       return '今天的额度刚好用完了，明天零点会自动恢复。要不我先换个方式回答你这句？';
@@ -203,7 +207,12 @@
     if (/502|后端|upstream/.test(m)) {
       return '那边这会儿有点忙，我先换个通道回答你，内容一样靠谱。';
     }
-    return '刚遇到点小状况，我再试一次～';
+    if (/问答通道都忙|画图通道都忙|都满了/.test(m)) {
+      return route === 'image'
+        ? '这会儿想画图的人有点多，通道都占满了。你稍后再来试试，我这边一有空位就给你画～'
+        : '这会儿问的人有点多，通道都满了。你稍等一下再来，我先记着你这句，等会儿接上了我马上答。';
+    }
+    return '刚遇到点小状况，我缓一下再来，你稍等片刻～';
   }
 
   function addNote(body, text, soft) {
