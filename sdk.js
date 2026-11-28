@@ -310,7 +310,13 @@
         }, 60000);
       });
       var r = got.resp;
-      if (r.status === 429) throw new Error('今日额度已用完，明天再来');
+      if (r.status === 429) {
+        var body429 = '';
+        try { body429 = await r.text(); } catch (e) {}
+        var busy = /busy|排队|retry_after/i.test(body429);
+        var wait = Number(r.headers.get('Retry-After') || 0) || 60;
+        throw new Error(busy ? ('排队中，约 ' + wait + 's 后轮到你') : '今日额度已用完，明天再来');
+      }
       if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0, 160));
 
       var out = '';
@@ -342,7 +348,13 @@
       var r = got.resp;
       var nu = r.headers.get('X-Awu-Uid');
       if (nu) store('awu_uid', nu);
-      if (r.status === 429) throw new Error('今日额度已用完，明天再来');
+      if (r.status === 429) {
+        var b2 = '';
+        try { b2 = await r.text(); } catch (e) {}
+        var busy2 = /busy|排队|retry_after/i.test(b2);
+        var w2 = Number(r.headers.get('Retry-After') || 0) || 60;
+        throw new Error(busy2 ? ('排队中，约 ' + w2 + 's 后轮到你') : '今日额度已用完，明天再来');
+      }
       if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0, 160));
 
       var out = '', err = '', cid = '';
