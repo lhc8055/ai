@@ -74,6 +74,11 @@
     ms = ms || 60000;
     var ac = new AbortController();
     var t = setTimeout(function () { ac.abort(); }, ms);
+    // 支持外部取消（对冲失败的那一路要能被掐掉）
+    if (opt.extSignal) {
+      if (opt.extSignal.aborted) ac.abort();
+      else opt.extSignal.addEventListener('abort', function () { ac.abort(); }, { once: true });
+    }
     opt.signal = ac.signal;
     return fetch(url, opt).then(function (r) { clearTimeout(t); return r; },
       function (e) {
@@ -118,6 +123,53 @@
         }
       }
     }
+  }
+
+  /**
+   * 对冲请求：第一路立刻发；若 2.5s 还没拿到响应头，就并行发第二路，
+   * 谁先回来用谁，另一路直接 abort。用来把「等满 45 秒」变成「几秒内拿到」。
+   */
+  function raceRoads(roads, hedgeMs) {
+    return new Promise(function (resolve, reject) {
+      var settled = false, pending = roads.length, lastErr = null;
+      var timers = [], ctrls = [];
+      function end(winIdx, res) {
+        if (settled) return;
+        settled = true;
+        timers.forEach(clearTimeout);
+        // 只掐掉输的那一路，胜出的必须留着读流
+        ctrls.forEach(function (c, i) { if (i !== winIdx) { try { c.abort(); } catch (e) {} } });
+        resolve(res);
+      }
+      function fail(err) {
+        lastErr = err;
+        if (--pending <= 0 && !settled) { settled = true; timers.forEach(clearTimeout); reject(lastErr); }
+      }
+      // 总闸：到点还没人成功就放弃，交给上层兜底，避免干等几十秒
+      var DEADLINE = 8000;
+      var deadlineTm = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        timers.forEach(clearTimeout);
+        ctrls.forEach(function (c) { try { c.abort(); } catch (e) {} });
+        reject(new Error('timeout'));
+      }, DEADLINE);
+      timers.push(deadlineTm);
+
+      roads.forEach(function (road, i) {
+        var ctrl = new AbortController();
+        ctrls.push(ctrl);
+        var launch = function () {
+          if (settled) return;
+          road(ctrl.signal).then(function (res) {
+            if (!res.ok) { fail(new Error('HTTP ' + res.status)); return; }
+            end(i, res);
+          }).catch(fail);
+        };
+        if (i === 0) launch();
+        else timers.push(setTimeout(launch, hedgeMs * i));
+      });
+    });
   }
 
   /** 依次尝试各后端，网络错误/5xx 就换下一个 */
@@ -172,50 +224,34 @@
       opt = opt || {};
       var en = prompt;
       try {
-        var t = await req('https://api.mymemory.translated.net/get?q=' +
-          encodeURIComponent(prompt) + '&langpair=zh|en', {}, 15000).then(function (r) { return r.json(); });
-        en = (t && t.responseData && t.responseData.translatedText) || prompt;
+        var tr = await req('https://api.mymemory.translated.net/get?q=' +
+          encodeURIComponent(prompt) + '&langpair=zh|en', {}, 12000).then(function (r) { return r.json(); });
+        en = (tr && tr.responseData && tr.responseData.translatedText) || prompt;
       } catch (e) {}
 
       var seed = opt.seed != null ? opt.seed : Date.now() % 2147483647;
       var w = opt.width || 768, h = opt.height || 768;
-      var qs = 'width=' + w + '&height=' + h + '&seed=' + seed;
-      var direct = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(en) + '?' + qs;
+      var direct = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(en) +
+        '?width=' + w + '&height=' + h + '&seed=' + seed;
+      var beQs = '?q=' + encodeURIComponent(en) + '&w=' + w + '&h=' + h + '&seed=' + seed;
 
-      // 策略：先走访客自己的 IP（配额独立、最宽松）；
-      // 只有"网络层失败 / 5xx"才转后端机房出口；402 就老实按 Retry-After 倒计时，
-      // 因为机房出口是共享 IP，比家用 IP 更容易先被限。
-      var direct = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(en) + '?' + qs;
-
-      var runDirect = function () { return req(direct, {}, 90000); };
-      var runBackend = async function () {
-        var got = await backendCall(function (b) {
-          return req(b + '/image?q=' + encodeURIComponent(en) + '&w=' + w + '&h=' + h + '&seed=' + seed, {}, 90000);
-        });
-        return got.resp;
-      };
+      var roads = [
+        function (signal) { return req(direct, { extSignal: signal }, 90000); },
+        function (signal) { return req(BACKENDS[0] + '/image' + beQs, { extSignal: signal }, 90000); }
+      ];
 
       var r = null;
-      try {
-        r = await runDirect();
-      } catch (e) {
-        if (opt.onStatus) opt.onStatus('直连不通，改走后端…');
-        r = await runBackend();
+      for (var attempt = 0; attempt < (opt.noRetry ? 1 : 2); attempt++) {
+        try {
+          r = await raceRoads(roads, opt.hedge != null ? opt.hedge : 1200);
+          break;
+        } catch (e) {
+          if (attempt === 1) break;
+          if (opt.onStatus) opt.onStatus('画图的工作台有点挤，稍等一下再试');
+          await sleep(8000 + Math.floor(Math.random() * 4000));
+        }
       }
-
-      // 402：先按 Retry-After 等一次直连，仍限速再试后端
-      if (r.status === 402 && !opt.noRetry) {
-        var wait = Number(r.headers.get('Retry-After') || 45) || 45;
-        if (opt.onStatus) opt.onStatus('图片限速，' + wait + 's 后自动重试');
-        await sleep(wait * 1000 + 800);
-        r = await runDirect();
-        if (r.status === 402) r = await runBackend();
-      }
-
-      if (!r.ok) {
-        if (r.status === 402) throw new Error('免费池限速（1 张 / 45 秒 / IP），稍后再试');
-        throw new Error('HTTP ' + r.status);
-      }
+      if (!r || !r.ok) throw new Error('画图通道都在忙，稍后再来');
       return URL.createObjectURL(await r.blob());
     },
 
@@ -224,7 +260,7 @@
       opt = opt || {};
       var msgs = [];
       if (opt.system) msgs.push({ role: 'system', content: opt.system });
-      if (opt.history && opt.history.length) msgs = msgs.concat(opt.history);
+      if (opt.history && opt.history.length) msgs = msgs.concat(opt.history.slice(-6));
       msgs.push({ role: 'user', content: text });
 
       var payload = JSON.stringify({
@@ -232,43 +268,41 @@
         messages: msgs,
         stream: true,
         temperature: opt.temperature != null ? opt.temperature : 0.85,
-        max_tokens: opt.max_tokens || 800,
+        max_tokens: opt.max_tokens || 600,
         seed: Math.floor(Math.random() * 2147483647)
       });
+      var H = { 'Content-Type': 'application/json' };
 
-      var runDirect = function () {
-        return req('https://text.pollinations.ai/openai',
-          { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload }, 60000);
-      };
-      var runBackend = async function () {
-        var got = await backendCall(function (b) {
-          return req(b + '/chat', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-Awu-Uid': uid() },
-            body: payload
-          }, 60000);
-        });
-        return got.resp;
-      };
+      // 直连（访客自己的 IP）+ 后端（机房 IP）对冲：谁先出字用谁
+      var roads = [
+        function (signal) {
+          return req('https://text.pollinations.ai/openai',
+            { method: 'POST', headers: H, body: payload, extSignal: signal }, 60000);
+        },
+        function (signal) {
+          return req(BACKENDS[0] + '/chat',
+            { method: 'POST', headers: Object.assign({ 'X-Awu-Uid': uid() }, H), body: payload, extSignal: signal }, 60000);
+        }
+      ];
 
-      var r = null;
-      try {
-        r = await runDirect();
-      } catch (e) {
-        if (opt.onStatus) opt.onStatus('直连不通，改走后端…');
-        r = await runBackend();
+      var r = null, lastStatus = 0;
+      for (var attempt = 0; attempt < (opt.noRetry ? 1 : 3); attempt++) {
+        try {
+          r = await raceRoads(roads, opt.hedge != null ? opt.hedge : 1200);
+          break;
+        } catch (e) {
+          var m = String(e.message || '');
+          lastStatus = (m.match(/HTTP\s*(\d+)/) || [])[1] || 0;
+          if (attempt === 2) break;
+          // 429 = 上一条还在跑，等 3s 就好；其它情况等久一点
+          var wait = (lastStatus === 429 || lastStatus === 0) ? 3000 : 6000;
+          if (opt.onStatus) opt.onStatus('线路正忙，' + Math.round(wait / 1000) + 's 后再试一次');
+          await sleep(wait);
+        }
       }
-
-      if (r.status === 402 && !opt.noRetry) {
-        var wait = Number(r.headers.get('Retry-After') || 45) || 45;
-        if (opt.onStatus) opt.onStatus('对话限速，' + wait + 's 后自动重试');
-        await sleep(wait * 1000 + 800);
-        r = await runDirect();
-        if (r.status === 402) r = await runBackend();
-      }
-
-      if (r.status === 429) throw new Error('今日额度已用完，明天再来');
-      if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 402 ? '（免费池 1 条/45 秒/IP）' : ''));
+      if (!r) throw new Error('问答通道都忙，稍后再来');
+      if (r.status === 429) throw new Error('排队中，稍等一会');
+      if (!r.ok) throw new Error('问答通道都在忙，稍后再来');
 
       var out = '';
       await readStream(r, function (ev) {
