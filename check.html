@@ -5,133 +5,236 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>自检 · awu 接入链路</title>
 <style>
-  body{margin:0;background:#0f1115;color:#e8eaef;font:14px/1.7 -apple-system,"PingFang SC",sans-serif;padding:22px}
-  h1{font-size:17px;margin:0 0 4px}p.dim{color:#8b93a7;font-size:12.5px;margin:0 0 18px}
+  :root{--bg:#0f1115;--card:#181b22;--line:#272b36;--txt:#e8eaef;--dim:#8b93a7;--acc:#6366f1}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.7 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;padding:20px 16px 60px}
+  h1{font-size:17px;margin:0 0 4px}
+  p.dim{color:var(--dim);font-size:12.5px;margin:0 0 14px}
+  .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+  select,input{background:var(--card);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:8px 10px;font:inherit;font-size:13px}
+  input{flex:1;min-width:260px}
+  button{background:var(--acc);border:0;color:#fff;padding:9px 20px;border-radius:10px;font-weight:700;cursor:pointer;font-size:14px}
+  button:disabled{opacity:.45;cursor:not-allowed}
   table{width:100%;border-collapse:collapse;font-size:13px}
-  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid #272b36;vertical-align:top}
-  th{color:#8b93a7;font-weight:600;font-size:12px}
-  .ok{color:#4ade80}.bad{color:#ff7a7a}.wait{color:#fbbf24}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--dim);font-weight:600;font-size:12px}
+  .ok{color:#4ade80}.bad{color:#ff7a7a}.wait{color:#fbbf24}.info{color:#60a5fa}
   code{background:#232838;padding:1px 6px;border-radius:5px;font-size:11.5px}
-  button{background:#6366f1;border:0;color:#fff;padding:9px 20px;border-radius:10px;font-weight:700;cursor:pointer;margin-bottom:16px}
-  pre{background:#181b22;border:1px solid #272b36;border-radius:10px;padding:10px;font-size:11.5px;max-height:140px;overflow:auto;margin:6px 0 0;white-space:pre-wrap}
+  pre{background:#181b22;border:1px solid var(--line);border-radius:10px;padding:9px;font-size:11.5px;max-height:150px;overflow:auto;margin:6px 0 0;white-space:pre-wrap}
+  .hint{background:#1b1f2a;border:1px solid #2b3242;border-radius:12px;padding:12px 14px;font-size:12.5px;color:var(--dim);margin-bottom:14px}
+  .hint b{color:#fbbf24}
 </style>
 </head>
 <body>
 <h1>awu 接入链路自检</h1>
-<p class="dim">点一下，从<b>当前浏览器</b>把 4 条链路全打一遍（直连 ①②、Worker ③④）。</p>
-<button id="run">开始自检</button>
+<p class="dim">一次运行只打一轮，不会连着撞 45 秒限速。命中 402 会按 <code>Retry-After</code> 自动倒计时重试一次。</p>
+
+<div class="bar">
+  <span style="font-size:12.5px;color:var(--dim)">后端</span>
+  <select id="backend">
+    <option value="https://jsrxbpysgaywdhnntqnl.supabase.co/functions/v1/awu-api">Supabase Edge（国内可达 · 推荐）</option>
+    <option value="https://awu-api.3552453862.workers.dev">Cloudflare Worker（workers.dev 国内被墙）</option>
+    <option value="custom">自定义…</option>
+  </select>
+  <input id="custom" placeholder="https://你的后端" style="display:none">
+  <button id="run">开始自检</button>
+</div>
+
+<div class="hint" id="tip">
+  <b>提示</b>：图片和 OVO 都是<b>直连</b> pollinations，走的是你手机自己的 IP，限速是 <b>1 次 / 45 秒 / IP</b>。
+  图片和文本共用同一个限速池，所以一轮只测一次，别连点。
+</div>
+
 <table>
-  <thead><tr><th style="width:150px">链路</th><th style="width:70px">状态</th><th>详情</th></tr></thead>
+  <thead><tr><th style="width:170px">链路</th><th style="width:56px">状态</th><th>详情</th></tr></thead>
   <tbody id="tb"></tbody>
 </table>
 
 <script>
-const API_BASE = 'https://awu-api.3552453862.workers.dev';
-const tb = document.getElementById('tb');
+const SUPABASE = 'https://jsrxbpysgaywdhnntqnl.supabase.co/functions/v1/awu-api';
+const WORKER   = 'https://awu-api.3552453862.workers.dev';
+const $ = s => document.querySelector(s);
+const tb = $('#tb');
+let running = false;
+
+$('#backend').onchange = e => {
+  $('#custom').style.display = e.target.value === 'custom' ? 'block' : 'none';
+};
+function backend() {
+  const v = $('#backend').value;
+  return v === 'custom' ? ($('#custom').value.trim().replace(/\/$/, '') || SUPABASE) : v;
+}
+
+const esc = s => String(s).replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
 
 function row(name) {
   const tr = document.createElement('tr');
-  tr.innerHTML = `<td>${name}</td><td class="wait">等待</td><td></td>`;
+  tr.innerHTML = `<td>${name}</td><td class="wait">…</td><td></td>`;
   tb.appendChild(tr);
+  const st = tr.children[1], de = tr.children[2];
   return {
-    ok(msg)  { tr.children[1].className = 'ok';  tr.children[1].textContent = '✔'; tr.children[2].innerHTML = msg; },
-    bad(msg) { tr.children[1].className = 'bad'; tr.children[1].textContent = '✘'; tr.children[2].innerHTML = msg; },
-    info(msg){ tr.children[1].className = 'wait';tr.children[1].textContent = '…'; tr.children[2].innerHTML = msg; },
+    ok(m)  { st.className = 'ok';  st.textContent = '✔'; de.innerHTML = m; },
+    bad(m) { st.className = 'bad'; st.textContent = '✘'; de.innerHTML = m; },
+    warn(m){ st.className = 'wait';st.textContent = '!'; de.innerHTML = m; },
+    info(m){ st.className = 'info';st.textContent = '…'; de.innerHTML = m; },
   };
 }
-const esc = s => String(s).replace(/[<>&]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]));
 
-async function test(name, fn) {
-  const r = row(name);
-  r.info('请求中…');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/** 带超时的 fetch；网络失败统一翻译成人话 */
+async function tf(url, opt = {}, ms = 30000) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
   try {
-    const out = await fn();
-    if (out.ok) r.ok(out.msg); else r.bad(out.msg);
+    return await fetch(url, { ...opt, signal: ac.signal });
   } catch (e) {
-    r.bad('异常：' + esc((e && e.message) || e));
-  }
+    const msg = (e && e.name === 'AbortError') ? `超时 ${ms / 1000}s` : (e && e.message) || String(e);
+    throw new Error(msg);
+  } finally { clearTimeout(t); }
 }
 
-document.getElementById('run').onclick = async () => {
+/** 402 限速统一处理：读 retry_after，倒计时后重试一次 */
+async function withRateLimit(name, r, cell, retryFn) {
+  if (r.status !== 402) return r;
+  let wait = Number(r.headers.get('Retry-After') || 0);
+  let body = '';
+  try {
+    const j = await r.json();
+    body = (j.error && (j.error.message || j.error.code)) || JSON.stringify(j);
+    wait = wait || Number(j.retry_after || 45);
+  } catch (_) {}
+  if (!wait) wait = 45;
+  cell.warn(`<b>402 免费限速</b>：${esc(body || 'FREE_LIMIT')}<br>${wait} 秒后自动重试…`);
+  for (let i = wait; i > 0; i--) {
+    cell.warn(`<b>402 免费限速</b>：${esc(body || 'FREE_LIMIT')}<br>冷却中 ${i}s …`);
+    await sleep(1000);
+  }
+  cell.info('重试中…');
+  return retryFn();
+}
+
+/* ---------------- 测试项 ---------------- */
+
+async function testBackendRoot(cell) {
+  const b = backend();
+  const t0 = performance.now();
+  const r = await tf(b + '/', {}, 30000);
+  const ms = Math.round(performance.now() - t0);
+  const txt = await r.text();
+  if (!r.ok) return cell.bad(`HTTP ${r.status}<pre>${esc(txt.slice(0, 200))}</pre>`);
+  const acao = r.headers.get('access-control-allow-origin');
+  cell.ok(`HTTP 200 · ${ms}ms · ACAO=<code>${esc(acao || '缺失')}</code><pre>${esc(txt.slice(0, 180))}</pre>`);
+}
+
+async function testAgnes(cell) {
+  const b = backend();
+  const t0 = performance.now();
+  const r = await tf(b + '/agnes', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: '回两个字：在线' }], stream: false, max_tokens: 32 })
+  }, 60000);
+  const ms = Math.round(performance.now() - t0);
+  const txt = await r.text();
+  if (!r.ok) return cell.bad(`HTTP ${r.status} · ${ms}ms<pre>${esc(txt.slice(0, 260))}</pre>`);
+  let ans = '';
+  try { ans = JSON.parse(txt).choices?.[0]?.message?.content || ''; } catch (_) { ans = txt.slice(0, 80); }
+  cell.ok(`HTTP 200 · ${ms}ms · key#${esc(r.headers.get('X-Key-Index') || '?')} · 回答：<code>${esc(ans)}</code>`);
+}
+
+async function testNotrack(cell) {
+  const b = backend();
+  let uid = localStorage.getItem('awu_uid');
+  if (!uid) { uid = crypto.randomUUID(); localStorage.setItem('awu_uid', uid); }
+  const t0 = performance.now();
+  const r = await tf(b + '/notrack', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Awu-Uid': uid },
+    body: JSON.stringify({ user_input: '回四个字：链路通了', persona: 'concise', model: 'C', chat_id: '' })
+  }, 60000);
+  const ms = Math.round(performance.now() - t0);
+  const txt = await r.text();
+  if (!r.ok) return cell.bad(`HTTP ${r.status} · ${ms}ms<pre>${esc(txt.slice(0, 260))}</pre>`);
+  const nu = r.headers.get('X-Awu-Uid');
+  if (nu) localStorage.setItem('awu_uid', nu);
+  let out = '', cid = '', err = '';
+  for (const line of txt.split('\n')) {
+    const l = line.trim();
+    if (!l.startsWith('data:')) continue;
+    try {
+      const d = JSON.parse(l.slice(5).trim());
+      if (d.type === 'chat_meta') cid = d.chat_id || cid;
+      if (d.type === 'message') out = d.content || out;
+      if (d.type === 'error') err = (d.code || '') + ' ' + (d.content || '');
+    } catch (_) {}
+  }
+  if (err) return cell.warn(`HTTP 200 但上游报错：<code>${esc(err)}</code>（多是突发 ratelimit，隔几秒重试）`);
+  cell.ok(`HTTP 200 · ${ms}ms · chat_id=<code>${esc((cid || '').slice(0, 8))}…</code> · 回答：<code>${esc(out || '(空)')}</code>`);
+}
+
+async function testImage(cell) {
+  const seed = Date.now() % 2147483647;
+  const url = `https://image.pollinations.ai/prompt/a%20blue%20cat?width=256&height=256&seed=${seed}`;
+  const run = async () => tf(url, {}, 60000);
+  let r = await run();
+  r = await withRateLimit('image', r, cell, run);
+  if (r.status === 402) {
+    const w = r.headers.get('Retry-After') || 45;
+    return cell.bad(`仍在限速，剩 ${esc(w)}s（免费池 1 张/45 秒/IP）`);
+  }
+  if (!r.ok) { const t = await r.text(); return cell.bad(`HTTP ${r.status}<pre>${esc(t.slice(0, 200))}</pre>`); }
+  const b = await r.blob();
+  cell.ok(`HTTP 200 · ${b.size} bytes · ${esc(b.type)}`);
+}
+
+async function testOvo(cell) {
+  const seed = Date.now() % 2147483647;
+  const body = JSON.stringify({
+    model: 'openai', messages: [{ role: 'user', content: '回两个字：在线' }],
+    stream: false, seed
+  });
+  const run = async () => tf('https://text.pollinations.ai/openai', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body
+  }, 60000);
+  let r = await run();
+  r = await withRateLimit('text', r, cell, run);
+  if (r.status === 402) {
+    const w = r.headers.get('Retry-After') || 45;
+    return cell.bad(`仍在限速，剩 ${esc(w)}s（免费池 1 条/45 秒/IP）`);
+  }
+  if (!r.ok) { const t = await r.text(); return cell.bad(`HTTP ${r.status}<pre>${esc(t.slice(0, 200))}</pre>`); }
+  const j = await r.json();
+  cell.ok(`HTTP 200 · <code>${esc(j.model)}</code> · 回答：<code>${esc(j.choices?.[0]?.message?.content || '')}</code>`);
+}
+
+/* ---------------- 主流程：串行 + 单次锁 ---------------- */
+$('#run').onclick = async () => {
+  if (running) return;
+  running = true;
+  $('#run').disabled = true;
   tb.innerHTML = '';
 
-  /* 0. 预检：Worker 是否回 CORS */
-  await test('Worker 预检 OPTIONS', async () => {
-    const r = await fetch(API_BASE + '/api/agnes', { method: 'OPTIONS' });
-    const acao = r.headers.get('access-control-allow-origin');
-    return { ok: !!acao, msg: `HTTP ${r.status} · ACAO=<code>${esc(acao || '缺失')}</code>` };
-  });
+  const order = [
+    ['后端根路由（当前后端）', testBackendRoot],
+    ['④ 啊呜 /agnes', testAgnes],
+    ['③ 无审查 /notrack', testNotrack],
+    ['① 图片（直连）', testImage],
+    ['② OVO（直连）', testOvo],
+  ];
 
-  /* 1. 图片：直连 */
-  await test('① 图片（直连 pollinations）', async () => {
-    const url = 'https://image.pollinations.ai/prompt/a%20red%20cat?width=256&height=256&seed=' + (Date.now() % 2147483647);
-    const r = await fetch(url);
-    if (r.status === 402) {
-      const wait = r.headers.get('Retry-After') || '45';
-      return { ok: false, msg: `402 免费限速（1 张/45 秒/IP），等 <b>${esc(wait)}</b> 秒再试` };
-    }
-    if (!r.ok) return { ok: false, msg: 'HTTP ' + r.status };
-    const b = await r.blob();
-    return { ok: true, msg: `HTTP 200 · ${b.size} bytes · ${b.type}` };
-  });
+  for (const [name, fn] of order) {
+    const cell = row(name);
+    cell.info('请求中…');
+    try { await fn(cell); }
+    catch (e) { cell.bad(`异常：${esc(e.message || e)}<pre>${esc(e.name === 'TypeError' ? '网络层失败：域名不可达 / DNS 污染 / CORS 被拒 / 证书问题' : '')}</pre>`); }
+  }
 
-  /* 2. OVO：直连 */
-  await test('② OVO（直连 pollinations）', async () => {
-    const r = await fetch('https://text.pollinations.ai/openai', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'openai', messages: [{ role: 'user', content: '回两个字：在线' }], stream: false,
-        seed: Date.now() % 2147483647 })
-    });
-    if (r.status === 402) {
-      const j = await r.json().catch(() => ({}));
-      return { ok: false, msg: '402 免费限速（1 条/45 秒/IP）：<pre>' + esc(JSON.stringify(j).slice(0, 200)) + '</pre>' };
-    }
-    if (!r.ok) return { ok: false, msg: 'HTTP ' + r.status };
-    const j = await r.json();
-    return { ok: true, msg: `HTTP 200 · <code>${esc(j.model)}</code> · 回答：${esc(j.choices?.[0]?.message?.content || '')}` };
-  });
-
-  /* 3. 啊呜：走 Worker */
-  await test('④ 啊呜（Worker /api/agnes）', async () => {
-    const r = await fetch(API_BASE + '/api/agnes', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: [{ role: 'user', content: '回两个字：在线' }], stream: false, max_tokens: 32 })
-    });
-    const txt = await r.text();
-    if (!r.ok) return { ok: false, msg: `HTTP ${r.status}<pre>${esc(txt.slice(0, 300))}</pre>` };
-    let ans = '';
-    try { ans = JSON.parse(txt).choices?.[0]?.message?.content || ''; } catch (_) { ans = txt.slice(0, 100); }
-    return { ok: true, msg: `HTTP 200 · key#${
-      esc(r.headers.get('X-Key-Index') || '?')} · 回答：${esc(ans)}` };
-  });
-
-  /* 4. 无审查：走 Worker */
-  await test('③ 无审查（Worker /api/notrack）', async () => {
-    let uid = localStorage.getItem('awu_uid');
-    if (!uid) { uid = crypto.randomUUID(); localStorage.setItem('awu_uid', uid); }
-    const r = await fetch(API_BASE + '/api/notrack', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Awu-Uid': uid },
-      body: JSON.stringify({ user_input: '回四个字：链路通了', persona: 'concise', model: 'C', chat_id: '' })
-    });
-    const nu = r.headers.get('X-Awu-Uid');
-    if (nu) localStorage.setItem('awu_uid', nu);
-    const txt = await r.text();
-    if (!r.ok) return { ok: false, msg: `HTTP ${r.status}<pre>${esc(txt.slice(0, 300))}</pre>` };
-    let out = '', cid = '';
-    for (const line of txt.split('\n')) {
-      const l = line.trim();
-      if (!l.startsWith('data:')) continue;
-      try {
-        const d = JSON.parse(l.slice(5).trim());
-        if (d.type === 'chat_meta') cid = d.chat_id;
-        if (d.type === 'message') out = d.content;
-        if (d.type === 'error') return { ok: false, msg: '上游错误：<code>' + esc(d.code) + '</code> ' + esc(d.content) };
-      } catch (_) {}
-    }
-    return { ok: true, msg: `HTTP 200 · chat_id=<code>${esc(cid.slice(0, 8))}…</code> · 回答：${esc(out || '(空)')}` };
-  });
+  running = false;
+  $('#run').disabled = false;
 };
+
+// 页面打开先热一下后端，消掉 Edge Function 冷启动
+tf(backend() + '/', {}, 20000).catch(() => {});
 </script>
 </body>
 </html>
