@@ -14,6 +14,31 @@
 
 > **为什么后端从 Cloudflare Workers 换到 Supabase**：`*.workers.dev` 在大陆被 DNS 污染（解析到 Facebook 的 IP），手机浏览器直接 `Failed to fetch`。Supabase 的 `*.supabase.co` 国内可直连，而且你项目已经有了。实测四条链路全通，延迟 1.2~3.2s。
 
+## 快速接入（SDK）
+
+```html
+<script src="https://一.fun/ai/sdk.js"></script>
+<script>
+  // ① 图片（直连，无需后端）
+  AwuAI.image('一只戴耳机的柴犬').then(src => img.src = src);
+
+  // ② OVO 对话（直连，流式）
+  AwuAI.chat('你好', { system: '你是本站助手', onDelta: (c, full) => out.textContent = full });
+
+  // ③ 无审查（走后端，服务端记会话）
+  AwuAI.notrack('你好', { persona: 'detailed', onDelta: (c, full) => out.textContent = full });
+
+  // ④ 啊呜（走后端，key 在服务端）
+  AwuAI.agnes('你好', { onDelta: (c, full) => out.textContent = full });
+
+  // 换后端 / 探活
+  AwuAI.backend('https://awu-api.3552453862.workers.dev');
+  AwuAI.health().then(console.log);
+</script>
+```
+
+四个方法都内建 402 限速处理（读 `Retry-After` 自动等一次，可用 `{noRetry:true}` 关掉），网络失败会翻译成「网络不可达（域名被墙 / DNS 污染 / CORS 被拒）」。
+
 ## 架构
 
 ```
