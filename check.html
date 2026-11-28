@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>自检 · awu 接入链路</title>
+<style>
+  body{margin:0;background:#0f1115;color:#e8eaef;font:14px/1.7 -apple-system,"PingFang SC",sans-serif;padding:22px}
+  h1{font-size:17px;margin:0 0 4px}p.dim{color:#8b93a7;font-size:12.5px;margin:0 0 18px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid #272b36;vertical-align:top}
+  th{color:#8b93a7;font-weight:600;font-size:12px}
+  .ok{color:#4ade80}.bad{color:#ff7a7a}.wait{color:#fbbf24}
+  code{background:#232838;padding:1px 6px;border-radius:5px;font-size:11.5px}
+  button{background:#6366f1;border:0;color:#fff;padding:9px 20px;border-radius:10px;font-weight:700;cursor:pointer;margin-bottom:16px}
+  pre{background:#181b22;border:1px solid #272b36;border-radius:10px;padding:10px;font-size:11.5px;max-height:140px;overflow:auto;margin:6px 0 0;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<h1>awu 接入链路自检</h1>
+<p class="dim">点一下，从<b>当前浏览器</b>把 4 条链路全打一遍（直连 ①②、Worker ③④）。</p>
+<button id="run">开始自检</button>
+<table>
+  <thead><tr><th style="width:150px">链路</th><th style="width:70px">状态</th><th>详情</th></tr></thead>
+  <tbody id="tb"></tbody>
+</table>
+
+<script>
+const API_BASE = 'https://awu-api.3552453862.workers.dev';
+const tb = document.getElementById('tb');
+
+function row(name) {
+  const tr = document.createElement('tr');
+  tr.innerHTML = `<td>${name}</td><td class="wait">等待</td><td></td>`;
+  tb.appendChild(tr);
+  return {
+    ok(msg)  { tr.children[1].className = 'ok';  tr.children[1].textContent = '✔'; tr.children[2].innerHTML = msg; },
+    bad(msg) { tr.children[1].className = 'bad'; tr.children[1].textContent = '✘'; tr.children[2].innerHTML = msg; },
+    info(msg){ tr.children[1].className = 'wait';tr.children[1].textContent = '…'; tr.children[2].innerHTML = msg; },
+  };
+}
+const esc = s => String(s).replace(/[<>&]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]));
+
+async function test(name, fn) {
+  const r = row(name);
+  r.info('请求中…');
+  try {
+    const out = await fn();
+    if (out.ok) r.ok(out.msg); else r.bad(out.msg);
+  } catch (e) {
+    r.bad('异常：' + esc((e && e.message) || e));
+  }
+}
+
+document.getElementById('run').onclick = async () => {
+  tb.innerHTML = '';
+
+  /* 0. 预检：Worker 是否回 CORS */
+  await test('Worker 预检 OPTIONS', async () => {
+    const r = await fetch(API_BASE + '/api/agnes', { method: 'OPTIONS' });
+    const acao = r.headers.get('access-control-allow-origin');
+    return { ok: !!acao, msg: `HTTP ${r.status} · ACAO=<code>${esc(acao || '缺失')}</code>` };
+  });
+
+  /* 1. 图片：直连 */
+  await test('① 图片（直连 pollinations）', async () => {
+    const url = 'https://image.pollinations.ai/prompt/a%20red%20cat?width=256&height=256&seed=' + (Date.now() % 2147483647);
+    const r = await fetch(url);
+    if (r.status === 402) {
+      const wait = r.headers.get('Retry-After') || '45';
+      return { ok: false, msg: `402 免费限速（1 张/45 秒/IP），等 <b>${esc(wait)}</b> 秒再试` };
+    }
+    if (!r.ok) return { ok: false, msg: 'HTTP ' + r.status };
+    const b = await r.blob();
+    return { ok: true, msg: `HTTP 200 · ${b.size} bytes · ${b.type}` };
+  });
+
+  /* 2. OVO：直连 */
+  await test('② OVO（直连 pollinations）', async () => {
+    const r = await fetch('https://text.pollinations.ai/openai', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'openai', messages: [{ role: 'user', content: '回两个字：在线' }], stream: false,
+        seed: Date.now() % 2147483647 })
+    });
+    if (r.status === 402) {
+      const j = await r.json().catch(() => ({}));
+      return { ok: false, msg: '402 免费限速（1 条/45 秒/IP）：<pre>' + esc(JSON.stringify(j).slice(0, 200)) + '</pre>' };
+    }
+    if (!r.ok) return { ok: false, msg: 'HTTP ' + r.status };
+    const j = await r.json();
+    return { ok: true, msg: `HTTP 200 · <code>${esc(j.model)}</code> · 回答：${esc(j.choices?.[0]?.message?.content || '')}` };
+  });
+
+  /* 3. 啊呜：走 Worker */
+  await test('④ 啊呜（Worker /api/agnes）', async () => {
+    const r = await fetch(API_BASE + '/api/agnes', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: '回两个字：在线' }], stream: false, max_tokens: 32 })
+    });
+    const txt = await r.text();
+    if (!r.ok) return { ok: false, msg: `HTTP ${r.status}<pre>${esc(txt.slice(0, 300))}</pre>` };
+    let ans = '';
+    try { ans = JSON.parse(txt).choices?.[0]?.message?.content || ''; } catch (_) { ans = txt.slice(0, 100); }
+    return { ok: true, msg: `HTTP 200 · key#${
+      esc(r.headers.get('X-Key-Index') || '?')} · 回答：${esc(ans)}` };
+  });
+
+  /* 4. 无审查：走 Worker */
+  await test('③ 无审查（Worker /api/notrack）', async () => {
+    let uid = localStorage.getItem('awu_uid');
+    if (!uid) { uid = crypto.randomUUID(); localStorage.setItem('awu_uid', uid); }
+    const r = await fetch(API_BASE + '/api/notrack', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Awu-Uid': uid },
+      body: JSON.stringify({ user_input: '回四个字：链路通了', persona: 'concise', model: 'C', chat_id: '' })
+    });
+    const nu = r.headers.get('X-Awu-Uid');
+    if (nu) localStorage.setItem('awu_uid', nu);
+    const txt = await r.text();
+    if (!r.ok) return { ok: false, msg: `HTTP ${r.status}<pre>${esc(txt.slice(0, 300))}</pre>` };
+    let out = '', cid = '';
+    for (const line of txt.split('\n')) {
+      const l = line.trim();
+      if (!l.startsWith('data:')) continue;
+      try {
+        const d = JSON.parse(l.slice(5).trim());
+        if (d.type === 'chat_meta') cid = d.chat_id;
+        if (d.type === 'message') out = d.content;
+        if (d.type === 'error') return { ok: false, msg: '上游错误：<code>' + esc(d.code) + '</code> ' + esc(d.content) };
+      } catch (_) {}
+    }
+    return { ok: true, msg: `HTTP 200 · chat_id=<code>${esc(cid.slice(0, 8))}…</code> · 回答：${esc(out || '(空)')}` };
+  });
+};
+</script>
+</body>
+</html>
