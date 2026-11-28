@@ -1,0 +1,23 @@
+# Cloudflare Worker 配置
+# 部署：
+#   npm i -g wrangler          （或 npx wrangler）
+#   wrangler login
+#   wrangler secret put AGNES_KEYS    # "sk-1,sk-2,sk-3"
+#   wrangler secret put ALLOW_ORIGIN  # "https://你的名字.github.io"
+#   wrangler deploy
+
+name = "awu-api"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+# 免费档就够用：10 万请求/天，SSE 长连接的等待时间不计 CPU
+# 不需要 KV / D1 / R2：uid 由前端 localStorage 提供，chat_id 由前端保存
+
+[vars]
+# 这里放非敏感默认值；ALLOW_ORIGIN 建议用 secret 覆盖成你的真实域名
+ALLOW_ORIGIN = "*"
+
+# 可选：自定义域名（需要在 Cloudflare 里已经接管该域）
+# routes = [
+#   { pattern = "api.你的域名.com/*", zone_name = "你的域名.com" }
+# ]
