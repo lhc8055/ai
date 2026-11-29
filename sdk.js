@@ -316,8 +316,25 @@
         stream: true, temperature: 0.7, max_tokens: Math.min(420, opt.max_tokens || 420)
       });
 
+      /* 第 0 路：智谱 GLM（走后端转发，约 3 秒，最稳）——客服/问答首选 */
+      var glmPayload = JSON.stringify({
+        messages: msgs,
+        model: opt.glmModel || 'glm-4.7-flash',
+        stream: true,
+        temperature: opt.glmTemperature != null ? opt.glmTemperature : 0.6,
+        max_tokens: Math.min(700, opt.max_tokens || 700)
+      });
+
       var roads = [], kinds = [];
       var chain = opt.chain !== false;
+
+      if (chain) {
+        kinds.push('openai');
+        roads.push(function (signal) {
+          return req(BACKENDS[0] + '/glm',
+            { method: 'POST', headers: H, body: glmPayload, extSignal: signal }, 30000);
+        });
+      }
 
       if (!cooling('poll') || !chain) {
         kinds.push('openai');
