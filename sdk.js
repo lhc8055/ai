@@ -375,7 +375,15 @@
         var st = (m.match(/HTTP\s*(\d+)/) || [])[1] || 0;
         if (st === 402) cool('poll', 45000);
         else if (st === 429) { cool('poll', 4000); cool('agnes', 20000); }
-        throw new Error('问答通道都忙，稍后再来');
+        /* 全都没响应 → 静默改用智谱再顶一次（用户看不到任何切换提示） */
+        try {
+          var g2 = await req(BACKENDS[0] + '/glm',
+            { method: 'POST', headers: H, body: glmPayload }, 60000);
+          if (g2.ok) {
+            got = { res: g2, idx: kinds.indexOf('openai') };
+          }
+        } catch (e5) {}
+        if (!got) throw new Error('问答通道都忙，稍后再来');
       }
 
       var kind = kinds[got.idx] || 'openai';
