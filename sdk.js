@@ -280,6 +280,48 @@
       return URL.createObjectURL(await r.blob());
     },
 
+    /* ---------- 生图调度：日日新优先，大尺度/失败回落免费池 ---------- */
+    imageSmart: async function (text, opt) {
+      opt = opt || {};
+      // 去掉“画一张/帮我画/生成”这类动词，只留画面描述
+      var prompt = String(text)
+        .replace(/^(帮我|请|给我|麻烦你?|能不能|可以)?\s*(画|绘制|绘图|生成|做|来|出|整)\s*(一?张|一?幅|一?个|一?只)?\s*/i, '')
+        .replace(/(图片|图片吗|图|画)$/, '')
+        .trim() || String(text);
+
+      // “大尺度”只走不限制的免费池
+      var adult = /(裸|裸露|色情|成人|露点|内衣|性感|大尺度|情色|nsfw|nude|naked|porn|hentai|bikini|lingerie)/i.test(text);
+
+      if (!adult) {
+        try {
+          var got = await backendCall(function (b) {
+            return req(b + '/img', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-Awu-Uid': uid() },
+              body: JSON.stringify({ prompt: prompt, size: opt.size, style: opt.style })
+            }, 90000);
+          });
+          var r = got.resp;
+          var j = null;
+          try { j = await r.json(); } catch (e) {}
+          if (j && j.ok && j.url) {
+            return { url: j.url, temp: true, note: j.note || '这张图是临时链接，喜欢就长按保存～', provider: 'sensenova', prompt: j.prompt };
+          }
+          if (j && j.error === 'blocked') {
+            return { blocked: true, message: j.message || '这个画面我这边画不出来哦，换个描述我再试试～' };
+          }
+        } catch (e) {}
+      }
+
+      // 回落：老免费池（pollinations）
+      try {
+        var u = await AwuAI.image(prompt, opt);
+        return { url: u, temp: false, provider: adult ? 'free-adult' : 'pollinations' };
+      } catch (e2) {
+        return { failed: true, message: '生图暂时出错了，稍后再试试～' };
+      }
+    },
+
     /* ---------- ② OVO（三路并行：直连 / 机房 / 无审查通道） ---------- */
     chat: async function (text, opt) {
       opt = opt || {};
@@ -528,10 +570,16 @@
       // 无审查 / 啊呜 走后端，走队列；直连的两条不需要排队（各自有 IP 配额）
         var out = { route: route, text: '', imageUrl: '' };
         if (route === 'image') {
-          var url = await AwuAI.image(text, opt);
-          out.imageUrl = url;
-          if (opt.onImage) opt.onImage(url);
-          cacheSet(key, { imageUrl: url });
+          var smart = await AwuAI.imageSmart(text, opt);
+          if (smart.blocked || smart.failed) {
+            out.text = smart.message || '这个画面我这边画不出来哦';
+            return out;
+          }
+          out.imageUrl = smart.url;
+          out.imageNote = smart.note || '';
+          out.provider = smart.provider || '';
+          if (opt.onImage) opt.onImage(smart.url, out.imageNote);
+          cacheSet(key, { imageUrl: smart.url });
           return out;
         }
         if (route === 'uncensored') {
