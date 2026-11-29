@@ -273,8 +273,7 @@
           break;
         } catch (e) {
           if (attempt === 1) break;
-          if (opt.onStatus) opt.onStatus('画图的工作台有点挤，稍等一下再试');
-          await sleep(8000 + Math.floor(Math.random() * 4000));
+            await sleep(8000 + Math.floor(Math.random() * 4000));
         }
       }
       if (!r || !r.ok) throw new Error('画图通道都在忙，稍后再来');
@@ -328,6 +327,14 @@
       var roads = [], kinds = [];
       var chain = opt.chain !== false;
 
+      if (!cooling('poll') || !chain) {
+        kinds.push('openai');
+        roads.push(function (signal) {
+          return req('https://text.pollinations.ai/openai',
+            { method: 'POST', headers: H, body: payload, extSignal: signal }, 45000);
+        });
+      }
+      /* 免费接口优先；GLM 排在第 3 手（约 1.5s 后对冲），永远兜得住 */
       if (chain) {
         kinds.push('openai');
         roads.push(function (signal) {
@@ -336,13 +343,6 @@
         });
       }
 
-      if (!cooling('poll') || !chain) {
-        kinds.push('openai');
-        roads.push(function (signal) {
-          return req('https://text.pollinations.ai/openai',
-            { method: 'POST', headers: H, body: payload, extSignal: signal }, 45000);
-        });
-      }
       if (chain && !cooling('agnes')) {
         kinds.push('openai');
         roads.push(function (signal) {
@@ -503,7 +503,7 @@
       // ① 命中缓存：立刻回，不碰网络
       var cached = cacheGet(key);
       if (cached && opt.noCache !== true) {
-        status('这条刚问过，直接给你');
+
         if (cached.imageUrl && opt.onImage) opt.onImage(cached.imageUrl);
         if (cached.text && opt.onDelta) opt.onDelta(cached.text, cached.text);
         return { route: route, text: cached.text || '', imageUrl: cached.imageUrl || '', cached: true };
@@ -511,12 +511,11 @@
 
       // ② 同一句话正在跑：复用同一个请求，不重复打接口
       if (INFLIGHT.has(key)) {
-        status('正在处理你这条…');
+
         return INFLIGHT.get(key);
       }
 
       var task = (async function () {
-      status('已分流：' + ({ image: '生成图片', chat: 'OVO 对话', agnes: '啊呜 深度', uncensored: '无审查' }[route]));
 
       // 无审查 / 啊呜 走后端，走队列；直连的两条不需要排队（各自有 IP 配额）
         var out = { route: route, text: '', imageUrl: '' };
