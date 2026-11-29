@@ -185,6 +185,27 @@
     throw new Error('所有后端都不可用：' + errs.join(' | '));
   }
 
+  /* ---------------- 答案缓存 + 并发去重 ---------------- */
+  var CACHE = new Map();          // key -> {text, imageUrl, at}
+  var INFLIGHT = new Map();       // key -> Promise
+  var CACHE_TTL = 10 * 60 * 1000; // 10 分钟
+  var CACHE_MAX = 80;
+
+  function ckey(route, text) { return route + '|' + String(text).trim(); }
+  function cacheGet(k) {
+    var v = CACHE.get(k);
+    if (!v) return null;
+    if (Date.now() - v.at > CACHE_TTL) { CACHE.delete(k); return null; }
+    return v;
+  }
+  function cacheSet(k, val) {
+    if (CACHE.size >= CACHE_MAX) {
+      var first = CACHE.keys().next();
+      if (!first.done) CACHE.delete(first.value);
+    }
+    CACHE.set(k, Object.assign({ at: Date.now() }, val));
+  }
+
   /* ---------------- 意图识别 ---------------- */
   var IMG_VERB = /(画|绘制|绘图|生成|做|来|出|整|弄|design|draw|paint|generate)/i;
   var IMG_NOUN = /(图|照片|壁纸|海报|头像|封面|logo|图标|插画|表情包|image|picture|photo|wallpaper|poster|avatar|icon)/i;
@@ -408,25 +429,57 @@
       opt = opt || {};
       var route = detect(text, opt);
       var status = opt.onStatus || function () {};
+      var key = ckey(route, text);
+
+      // ① 命中缓存：立刻回，不碰网络
+      var cached = cacheGet(key);
+      if (cached && opt.noCache !== true) {
+        status('这条刚问过，直接给你');
+        if (cached.imageUrl && opt.onImage) opt.onImage(cached.imageUrl);
+        if (cached.text && opt.onDelta) opt.onDelta(cached.text, cached.text);
+        return { route: route, text: cached.text || '', imageUrl: cached.imageUrl || '', cached: true };
+      }
+
+      // ② 同一句话正在跑：复用同一个请求，不重复打接口
+      if (INFLIGHT.has(key)) {
+        status('正在处理你这条…');
+        return INFLIGHT.get(key);
+      }
+
+      var task = (async function () {
       status('已分流：' + ({ image: '生成图片', chat: 'OVO 对话', agnes: '啊呜 深度', uncensored: '无审查' }[route]));
 
       // 无审查 / 啊呜 走后端，走队列；直连的两条不需要排队（各自有 IP 配额）
-      if (route === 'image') {
-        var url = route === 'image' ? await AwuAI.image(text, opt) : '';
-        if (opt.onImage) opt.onImage(url);
-        return { route: route, text: '', imageUrl: url };
-      }
-      if (route === 'uncensored') {
-        var t1 = await enqueue(function () { return AwuAI.notrack(text, opt); });
-        return { route: route, text: t1 };
-      }
-      if (route === 'agnes') {
-        var t2 = await enqueue(function () { return AwuAI.agnes(text, opt); });
-        return { route: route, text: t2 };
-      }
-      var t3 = await AwuAI.chat(text, opt);
-      return { route: 'chat', text: t3 };
+        var out = { route: route, text: '', imageUrl: '' };
+        if (route === 'image') {
+          var url = await AwuAI.image(text, opt);
+          out.imageUrl = url;
+          if (opt.onImage) opt.onImage(url);
+          cacheSet(key, { imageUrl: url });
+          return out;
+        }
+        if (route === 'uncensored') {
+          out.text = await enqueue(function () { return AwuAI.notrack(text, opt); });
+          cacheSet(key, { text: out.text });
+          return out;
+        }
+        if (route === 'agnes') {
+          out.text = await enqueue(function () { return AwuAI.agnes(text, opt); });
+          cacheSet(key, { text: out.text });
+          return out;
+        }
+        out.text = await AwuAI.chat(text, opt);
+        cacheSet(key, { text: out.text });
+        return out;
+      })();
+
+      INFLIGHT.set(key, task);
+      try { return await task; }
+      finally { INFLIGHT.delete(key); }
     },
+
+    /** 清空本地答案缓存（比如后台改了 faq） */
+    clearCache: function () { CACHE.clear(); return 'cache cleared'; },
 
     /* ---------- 运维 ---------- */
     health: async function () {
