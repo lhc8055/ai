@@ -191,6 +191,7 @@
   function cool(k, ms) { COOL[k] = Date.now() + ms; }
 
   /* ---------------- 答案缓存 + 并发去重 ---------------- */
+  var IMG_CACHE = new Map();   // 图片 blob URL 缓存（同一 prompt 直接复用）
   var CACHE = new Map();          // key -> {text, imageUrl, at}
   var INFLIGHT = new Map();       // key -> Promise
   var CACHE_TTL = 10 * 60 * 1000; // 10 分钟
@@ -245,9 +246,14 @@
     backends: function (list) { if (list) BACKENDS = list.slice(); return BACKENDS.slice(); },
     gap: function (ms) { if (ms != null) MIN_GAP = ms; return MIN_GAP; },
 
-    /* ---------- ① 图片 ---------- */
+    /* ---------- ① 图片（三路并行：直连 / 机房 / 智谱 CogView） ---------- */
     image: async function (prompt, opt) {
       opt = opt || {};
+      var w = opt.width || 1024, h = opt.height || 1024;
+      var cacheKey = 'img|' + prompt + '|' + w + 'x' + h;
+      var hitUrl = IMG_CACHE.get(cacheKey);
+      if (hitUrl) return hitUrl;
+
       var en = prompt;
       try {
         var tr = await req('https://api.mymemory.translated.net/get?q=' +
@@ -256,70 +262,99 @@
       } catch (e) {}
 
       var seed = opt.seed != null ? opt.seed : Date.now() % 2147483647;
-      var w = opt.width || 768, h = opt.height || 768;
       var direct = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(en) +
         '?width=' + w + '&height=' + h + '&seed=' + seed;
       var beQs = '?q=' + encodeURIComponent(en) + '&w=' + w + '&h=' + h + '&seed=' + seed;
+      var glmQs = '?q=' + encodeURIComponent(en) + '&w=' + w + '&h=' + h;
 
       var roads = [
-        function (signal) { return req(direct, { extSignal: signal }, 90000); },
-        function (signal) { return req(BACKENDS[0] + '/image' + beQs, { extSignal: signal }, 90000); }
+        function (signal) { return req(direct, { extSignal: signal }, 20000); },
+        function (signal) { return req(BACKENDS[0] + '/image' + beQs, { extSignal: signal }, 20000); },
+        function (signal) { return req(BACKENDS[0] + '/img' + glmQs, { extSignal: signal }, 20000); }
       ];
 
-      var r = null;
-      for (var attempt = 0; attempt < (opt.noRetry ? 1 : 2); attempt++) {
-        try {
-          r = await raceRoads(roads, opt.hedge != null ? opt.hedge : 1200);
-          break;
-        } catch (e) {
-          if (attempt === 1) break;
-            await sleep(8000 + Math.floor(Math.random() * 4000));
+      var got = null;
+      try { got = await raceRoads(roads, opt.hedge != null ? opt.hedge : 1500); } catch (e) {}
+      if (got) {
+        var r = got.res;
+        var ct = (r.headers.get('content-type') || '');
+        if (ct.indexOf('json') >= 0) {
+          var jj = await r.json();
+          if (jj && jj.url) {
+            if (IMG_CACHE.size > 30) IMG_CACHE.clear();
+            IMG_CACHE.set(cacheKey, jj.url);
+            return jj.url;
+          }
+        } else {
+          var blobUrl = URL.createObjectURL(await r.blob());
+          if (IMG_CACHE.size > 30) IMG_CACHE.clear();
+          IMG_CACHE.set(cacheKey, blobUrl);
+          return blobUrl;
         }
       }
-      if (!r || !r.ok) throw new Error('画图通道都在忙，稍后再来');
-      return URL.createObjectURL(await r.blob());
+
+      // 全挂：按 Retry-After 再等一次（最多 45 秒）后重试智谱
+      if (!opt.noRetry) {
+        if (opt.onStatus) opt.onStatus('出图通道都在缓，等一下再试');
+        await sleep(8000);
+        try {
+          var via = await backendCall(function (b) {
+            return req(b + '/img' + glmQs, {}, 75000);
+          });
+          if (via.resp.ok) {
+            var j2 = await via.resp.json();
+            if (j2 && j2.url) { IMG_CACHE.set(cacheKey, j2.url); return j2.url; }
+          }
+        } catch (e2) {}
+      }
+      throw new Error('画图通道都在忙，稍后再来');
     },
 
-    /* ---------- 生图调度：日日新优先，大尺度/失败回落免费池 ---------- */
+    /* ---------- 生图调度：日日新优先，大尺度/失败回落免费池，硬性 18 秒 ---------- */
     imageSmart: async function (text, opt) {
       opt = opt || {};
-      // 去掉“画一张/帮我画/生成”这类动词，只留画面描述
+      var BUDGET = opt.timeout || 12000;   // 最长等 12 秒，超了立刻给提示
+      var adult = /(裸|裸露|色情|成人|露点|内衣|性感|大尺度|情色|nsfw|nude|naked|porn|hentai|bikini|lingerie)/i.test(text);
       var prompt = String(text)
         .replace(/^(帮我|请|给我|麻烦你?|能不能|可以)?\s*(画|绘制|绘图|生成|做|来|出|整)\s*(一?张|一?幅|一?个|一?只)?\s*/i, '')
-        .replace(/(图片|图片吗|图|画)$/, '')
-        .trim() || String(text);
+        .replace(/(图片|图|画)$/, '').trim() || String(text);
 
-      // “大尺度”只走不限制的免费池
-      var adult = /(裸|裸露|色情|成人|露点|内衣|性感|大尺度|情色|nsfw|nude|naked|porn|hentai|bikini|lingerie)/i.test(text);
-
-      if (!adult) {
+      var flow = async function () {
+        if (!adult) {
+          try {
+            var got = await backendCall(function (b) {
+              return req(b + '/img', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Awu-Uid': uid() },
+                body: JSON.stringify({ prompt: prompt, size: opt.size, style: opt.style })
+              }, 15000);
+            });
+            var r = got.resp, j = null;
+            try { j = await r.json(); } catch (e) {}
+            if (j && j.ok && j.url) {
+              return { url: j.url, temp: true, note: j.note || '这张图是临时链接，喜欢就长按保存～', provider: 'sensenova', prompt: j.prompt };
+            }
+            if (j && j.error === 'blocked') {
+              return { blocked: true, message: j.message || '这个画面我这边画不出来哦，换个描述我再试试～' };
+            }
+          } catch (e) {}
+        }
         try {
-          var got = await backendCall(function (b) {
-            return req(b + '/img', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'X-Awu-Uid': uid() },
-              body: JSON.stringify({ prompt: prompt, size: opt.size, style: opt.style })
-            }, 90000);
-          });
-          var r = got.resp;
-          var j = null;
-          try { j = await r.json(); } catch (e) {}
-          if (j && j.ok && j.url) {
-            return { url: j.url, temp: true, note: j.note || '这张图是临时链接，喜欢就长按保存～', provider: 'sensenova', prompt: j.prompt };
-          }
-          if (j && j.error === 'blocked') {
-            return { blocked: true, message: j.message || '这个画面我这边画不出来哦，换个描述我再试试～' };
-          }
-        } catch (e) {}
-      }
+          var u = await AwuAI.image(prompt, { width: opt.width, height: opt.height, noRetry: true });
+          return { url: u, temp: false, provider: adult ? 'free-adult' : 'pollinations' };
+        } catch (e2) {
+          return { failed: true, message: '生图暂时出错了，稍后再试试～' };
+        }
+      };
 
-      // 回落：老免费池（pollinations）
-      try {
-        var u = await AwuAI.image(prompt, opt);
-        return { url: u, temp: false, provider: adult ? 'free-adult' : 'pollinations' };
-      } catch (e2) {
-        return { failed: true, message: '生图暂时出错了，稍后再试试～' };
-      }
+      var timeoutP = new Promise(function (res) {
+        setTimeout(function () {
+          res({ failed: true, timedOut: true, message: '生图暂时出错了，稍后再试试～' });
+        }, BUDGET);
+      });
+
+      try { return await Promise.race([flow(), timeoutP]); }
+      catch (e) { return { failed: true, message: '生图暂时出错了，稍后再试试～' }; }
     },
 
     /* ---------- ② OVO（三路并行：直连 / 机房 / 无审查通道） ---------- */
