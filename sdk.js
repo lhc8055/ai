@@ -313,7 +313,7 @@
     /* ---------- 生图调度：日日新优先，大尺度/失败回落免费池，硬性 18 秒 ---------- */
     imageSmart: async function (text, opt) {
       opt = opt || {};
-      var BUDGET = opt.timeout || 12000;   // 最长等 12 秒，超了立刻给提示
+      var BUDGET = opt.timeout || 25000;   // 生图最长等 25 秒（日日新约 8~12 秒）
       var adult = /(裸|裸露|色情|成人|露点|内衣|性感|大尺度|情色|nsfw|nude|naked|porn|hentai|bikini|lingerie)/i.test(text);
       var prompt = String(text)
         .replace(/^(帮我|请|给我|麻烦你?|能不能|可以)?\s*(画|绘制|绘图|生成|做|来|出|整)\s*(一?张|一?幅|一?个|一?只)?\s*/i, '')
@@ -327,7 +327,7 @@
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-Awu-Uid': uid() },
                 body: JSON.stringify({ prompt: prompt, size: opt.size, style: opt.style })
-              }, 15000);
+              }, 30000);
             });
             var r = got.resp, j = null;
             try { j = await r.json(); } catch (e) {}
@@ -650,7 +650,7 @@
       for (var i = 0; i < BACKENDS.length; i++) {
         var t0 = Date.now();
         try {
-          var r = await req(BACKENDS[i] + '/', {}, 15000);
+          var r = await req(BACKENDS[i] + '/', {}, 30000);
           out.push({ backend: BACKENDS[i], ok: r.ok, status: r.status, ms: Date.now() - t0 });
         } catch (e) {
           out.push({ backend: BACKENDS[i], ok: false, error: e.message });
@@ -659,7 +659,7 @@
       return out;
     },
     usage: async function () {
-      var got = await backendCall(function (b) { return req(b + '/usage?uid=' + uid(), {}, 15000); });
+      var got = await backendCall(function (b) { return req(b + '/usage?uid=' + uid(), {}, 30000); });
       return got.resp.json();
     }
   };
