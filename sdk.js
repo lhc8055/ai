@@ -139,7 +139,7 @@
         timers.forEach(clearTimeout);
         // 只掐掉输的那一路，胜出的必须留着读流
         ctrls.forEach(function (c, i) { if (i !== winIdx) { try { c.abort(); } catch (e) {} } });
-        resolve(res);
+        resolve({ res: res, idx: winIdx });
       }
       function fail(err) {
         lastErr = err;
@@ -184,6 +184,11 @@
     }
     throw new Error('所有后端都不可用：' + errs.join(' | '));
   }
+
+  /* ---------------- 通道冷却（被打限就别再白等） ---------------- */
+  var COOL = { poll: 0, agnes: 0 };          // 到期时间戳
+  function cooling(k) { return Date.now() < COOL[k]; }
+  function cool(k, ms) { COOL[k] = Date.now() + ms; }
 
   /* ---------------- 答案缓存 + 并发去重 ---------------- */
   var CACHE = new Map();          // key -> {text, imageUrl, at}
@@ -276,7 +281,7 @@
       return URL.createObjectURL(await r.blob());
     },
 
-    /* ---------- ② OVO ---------- */
+    /* ---------- ② OVO（三路并行：直连 / 机房 / 无审查通道） ---------- */
     chat: async function (text, opt) {
       opt = opt || {};
       var msgs = [];
@@ -289,47 +294,94 @@
         messages: msgs,
         stream: true,
         temperature: opt.temperature != null ? opt.temperature : 0.85,
-        max_tokens: opt.max_tokens || 600,
+        max_tokens: opt.max_tokens || 420,
         seed: Math.floor(Math.random() * 2147483647)
       });
       var H = { 'Content-Type': 'application/json' };
+      var ntPayload = JSON.stringify({
+        user_input: (opt.personaPrefix || '') + text,
+        uid: uid(),
+        persona: 'concise',
+        model: 'C',
+        chat_id: opt.chatId || store('awu_chat') || ''
+      });
 
-      // 直连（访客自己的 IP）+ 后端（机房 IP）对冲：谁先出字用谁
-      var roads = [
-        function (signal) {
+      /* 四路并行，谁先出响应头用谁：
+         0) pollinations 直连（免费快，单 IP 45 秒 1 条）
+         1) 啊呜 agnes（最快 1.7~2.5s，但只有 3 把 key）
+         2) pollinations 走机房（另一个 IP）
+         3) 无审查通道（吞吐大，约 15 条/分钟，慢一点） */
+      var agnesPayload = JSON.stringify({
+        messages: msgs, uid: uid(), model: 'agnes-2.5-flash',
+        stream: true, temperature: 0.7, max_tokens: Math.min(420, opt.max_tokens || 420)
+      });
+
+      var roads = [], kinds = [];
+      var chain = opt.chain !== false;
+
+      if (!cooling('poll') || !chain) {
+        kinds.push('openai');
+        roads.push(function (signal) {
           return req('https://text.pollinations.ai/openai',
-            { method: 'POST', headers: H, body: payload, extSignal: signal }, 60000);
-        },
-        function (signal) {
-          return req(BACKENDS[0] + '/chat',
-            { method: 'POST', headers: Object.assign({ 'X-Awu-Uid': uid() }, H), body: payload, extSignal: signal }, 60000);
-        }
-      ];
-
-      var r = null, lastStatus = 0;
-      for (var attempt = 0; attempt < (opt.noRetry ? 1 : 3); attempt++) {
-        try {
-          r = await raceRoads(roads, opt.hedge != null ? opt.hedge : 1200);
-          break;
-        } catch (e) {
-          var m = String(e.message || '');
-          lastStatus = (m.match(/HTTP\s*(\d+)/) || [])[1] || 0;
-          if (attempt === 2) break;
-          // 429 = 上一条还在跑，等 3s 就好；其它情况等久一点
-          var wait = (lastStatus === 429 || lastStatus === 0) ? 3000 : 6000;
-          if (opt.onStatus) opt.onStatus('线路正忙，' + Math.round(wait / 1000) + 's 后再试一次');
-          await sleep(wait);
-        }
+            { method: 'POST', headers: H, body: payload, extSignal: signal }, 45000);
+        });
       }
-      if (!r) throw new Error('问答通道都忙，稍后再来');
+      if (chain && !cooling('agnes')) {
+        kinds.push('openai');
+        roads.push(function (signal) {
+          return req(BACKENDS[0] + '/agnes',
+            { method: 'POST', headers: Object.assign({ 'X-Awu-Uid': uid() }, H), body: agnesPayload, extSignal: signal }, 45000);
+        });
+      }
+      if (!cooling('poll') || !chain) {
+        kinds.push('openai');
+        roads.push(function (signal) {
+          return req(BACKENDS[0] + '/chat',
+            { method: 'POST', headers: Object.assign({ 'X-Awu-Uid': uid() }, H), body: payload, extSignal: signal }, 45000);
+        });
+      }
+      if (chain) {
+        kinds.push('notrack');
+        roads.push(function (signal) {
+          return req(BACKENDS[0] + '/notrack',
+            { method: 'POST', headers: Object.assign({ 'X-Awu-Uid': uid() }, H), body: ntPayload, extSignal: signal }, 60000);
+        });
+      }
+      if (!roads.length) throw new Error('问答通道都忙，稍后再来');
+
+      // 第 1 路立刻发；第 2 路 1.2s 后补发；第 3 路（无审查通道）2.4s 后补发
+      var got = null;
+      try {
+        got = await raceRoads(roads, 1200);
+      } catch (e) {
+        var m = String(e.message || '');
+        var st = (m.match(/HTTP\s*(\d+)/) || [])[1] || 0;
+        if (st === 402) cool('poll', 45000);
+        else if (st === 429) { cool('poll', 4000); cool('agnes', 20000); }
+        throw new Error('问答通道都忙，稍后再来');
+      }
+
+      var kind = kinds[got.idx] || 'openai';
+      var r = got.res;
       if (r.status === 429) throw new Error('排队中，稍等一会');
       if (!r.ok) throw new Error('问答通道都在忙，稍后再来');
 
       var out = '';
-      await readStream(r, function (ev) {
-        var c = ev.choices && ev.choices[0] && ev.choices[0].delta && ev.choices[0].delta.content;
-        if (c) { out += c; if (opt.onDelta) opt.onDelta(c, out); }
-      });
+      if (kind === 'notrack') {
+        var err = '';
+        await readStream(r, function (d) {
+          if (d.type === 'delta' && d.chunk) { out += d.chunk; if (opt.onDelta) opt.onDelta(d.chunk, out); }
+          else if (d.type === 'message' && d.content) { out = d.content; if (opt.onDelta) opt.onDelta('', out); }
+          else if (d.type === 'chat_meta' && d.chat_id) store('awu_chat', d.chat_id);
+          else if (d.type === 'error') err = d.content || d.code || '出错';
+        });
+        if (!out && err) throw new Error(err);
+      } else {
+        await readStream(r, function (ev) {
+          var c = ev.choices && ev.choices[0] && ev.choices[0].delta && ev.choices[0].delta.content;
+          if (c) { out += c; if (opt.onDelta) opt.onDelta(c, out); }
+        });
+      }
       if (opt.onDone) opt.onDone(out);
       return out;
     },
@@ -478,6 +530,10 @@
       finally { INFLIGHT.delete(key); }
     },
 
+    /** 看当前通道冷却情况（调试用） */
+    cooldowns: function () {
+      return { poll: Math.max(0, Math.round((COOL.poll - Date.now()) / 1000)), agnes: Math.max(0, Math.round((COOL.agnes - Date.now()) / 1000)) };
+    },
     /** 清空本地答案缓存（比如后台改了 faq） */
     clearCache: function () { CACHE.clear(); return 'cache cleared'; },
 
