@@ -39,7 +39,7 @@
   .meta{display:flex;align-items:center;gap:7px;margin-bottom:5px;font-size:11px;color:var(--dim)}
   .badge{padding:1px 8px;border-radius:999px;background:#232838;font-weight:600}
   .badge.image{color:var(--warn)}.badge.chat{color:#60a5fa}
-  .badge.uncensored{color:#f472b6}.badge.agnes{color:var(--ok)}
+  .badge.uncensored{color:#f472b6}.badge.agnes{color:var(--ok)}.badge.kb{color:#34d399}
   .body{word-break:break-word;overflow-wrap:anywhere}
   .body .text{white-space:pre-wrap}
   .row.user .body{background:#252a37;border-radius:15px 15px 5px 15px;padding:10px 14px;width:fit-content;margin-left:auto;white-space:pre-wrap}
@@ -114,6 +114,7 @@
 </footer>
 
 <script src="./sdk.js"></script>
+<script src="./kb.js"></script>
 <script>
 (function () {
   'use strict';
@@ -122,7 +123,7 @@
 
   var busy = false;
   var history = [];
-  var ROUTE_LABEL = { image: '画图', chat: '对话', agnes: '深度', uncensored: '放开聊' };
+  var ROUTE_LABEL = { image: '画图', chat: '对话', agnes: '深度', uncensored: '放开聊', kb: '客服' };
 
   /* ---------- 基础 ---------- */
   function hhmm() {
@@ -231,6 +232,32 @@
     body.appendChild(b);
   }
 
+  /* ---------- 知识库（客服） ---------- */
+  var KB_READY = false;
+  if (window.KB) {
+    KB.load('./faq.json').then(function (n) {
+      KB_READY = n > 0;
+      var pill = document.createElement('span');
+      pill.className = 'pill';
+      pill.style.marginLeft = '6px';
+      pill.textContent = '知识库 ' + n + ' 条';
+      document.querySelector('header').appendChild(pill);
+    }).catch(function () { KB_READY = false; });
+  }
+
+  var SHOP = '本店';   // ← 想显示店名就改这里
+  function systemPrompt(ctx) {
+    var base = '你是「' + SHOP + '」的在线客服，说话亲切、简短、口语化，像真人在微信里回话，' +
+               '不要用 markdown 标题、不要长篇大论。';
+    if (!ctx) {
+      return base + '这个问题不在你的资料里：不要编答案，先说“这个我帮你确认一下，稍后回复你”，' +
+             '再顺带引导用户补充信息（订单号/截图/具体型号等）。';
+    }
+    return base + '\n\n只根据下面这份资料回答，资料里没有的别编：\n' + ctx +
+      '\n\n规则：资料能答就照着答；资料不够就说“这个我帮你确认一下，稍后回复你”；' +
+      '用户要人工就直接给转人工话术；全程不要提“资料/知识库/模型”这些词。';
+  }
+
   /* ---------- 额度 ---------- */
   function paintQuota(u) {
     if (!u || typeof u.remaining !== 'number') { quotaEl.textContent = '额度未知'; return; }
@@ -283,11 +310,24 @@
     if (!text) return;
     if (raw == null) { input.value = ''; input.style.height = 'auto'; }
 
-    busy = true; sendBtn.disabled = true; sendBtn.classList.add('busy'); sendBtn.textContent = '…';
-
     addRow('user').body.textContent = text;
 
+    /* ---- 第一步：知识库能答就秒答（不消耗额度、不等模型） ---- */
+    var kbHit = (window.KB && KB_READY) ? KB.hit(text) : null;
+    if (kbHit) {
+      var aiKb = addRow('ai', 'kb');
+      aiKb.body.textContent = kbHit.entry.a;
+      addNote(aiKb.body, '以上是常见问题答复；还有别的想问，直接说就好～', true);
+      history.push({ role: 'user', content: text });
+      history.push({ role: 'assistant', content: kbHit.entry.a });
+      scrollDown();
+      return;
+    }
+
+    busy = true; sendBtn.disabled = true; sendBtn.classList.add('busy'); sendBtn.textContent = '…';
+
     var route = window.AwuAI ? AwuAI.detect(text) : 'chat';
+    var ctx = (window.KB && KB_READY) ? KB.context(text, 3) : '';
     var ai = addRow('ai', route);
     var T = think(ai.body, route === 'image' ? '正在画' : '正在想');
     var S = streamer(ai.body, T);
@@ -295,7 +335,7 @@
 
     var opt = {
       history: history.slice(-8),
-      system: '你是这个网站的 AI 助手，回答简洁、准确、直接；不确定就说不确定。',
+      system: systemPrompt(ctx),
       onStatus: function (s) { if (T) T.set(s); },
       onDelta: function (c, full) {
         if (!acc) { T.stop(); T = null; S.reset(true); }
