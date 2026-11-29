@@ -332,7 +332,7 @@
             var r = got.resp, j = null;
             try { j = await r.json(); } catch (e) {}
             if (j && j.ok && j.url) {
-              return { url: j.url, temp: true, note: j.note || '这张图是临时链接，喜欢就长按保存～', provider: 'sensenova', prompt: j.prompt };
+              return { url: j.url, temp: true, note: j.note || '这张图是临时链接，喜欢就长按保存～', provider: j.provider || 'sensenova', prompt: j.prompt };
             }
             if (j && j.error === 'blocked') {
               return { blocked: true, message: j.message || '这个画面我这边画不出来哦，换个描述我再试试～' };
